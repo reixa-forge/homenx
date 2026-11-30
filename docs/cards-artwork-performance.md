@@ -85,7 +85,7 @@ No Switch hardware, rendering test or memory-pressure test was available.
 ## OLED diagnostic procedure / acceptance tests
 
 1. Keep a copy of the installed cardsnx.nro and perf.log. Compile successfully
-   first. Close HOME safely and replace switch/SwitchU/bin/cardsnx.nro with
+   first. Close HOME safely and replace switch/CardsNX/bin/cardsnx.nro with
    build/cross/aarch64/release/CardsNX.nro. Retain the matching installed assets.
    Reboot through the normal HomeNX loader; enable Settings performance logging.
 2. Use the same artwork, layout, resolution, background/motion settings and SD

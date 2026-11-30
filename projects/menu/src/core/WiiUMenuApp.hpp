@@ -89,7 +89,7 @@
 #ifdef SWITCHU_HOMEBREW
 static constexpr const char* SD_ASSETS = "romfs:";
 #else
-static constexpr const char* SD_ASSETS = "sdmc:/switch/SwitchU";
+static constexpr const char* SD_ASSETS = "sdmc:/switch/CardsNX";
 #endif
 
 // When this HomeNX process started (set first thing in main.cpp).

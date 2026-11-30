@@ -106,7 +106,7 @@ SettingsScreen::Tab settings::tabs::HomeNXTab::build(SettingsScreen& screen) {
         it.label = i18n.tr("settings.homenx.custom_icon", "Custom button: icon");
         it.buttonLabel = i18n.tr("button.choose", "Choose");
         it.description = i18n.tr("settings.homenx.custom_icon_desc",
-            "The app's own icon, or a picture from sdmc:/switch/SwitchU/custom_icons/.");
+            "The app's own icon, or a picture from sdmc:/switch/CardsNX/custom_icons/.");
         it.type = ItemType::Action;
         it.onChange = [&screen](SettingItem&) { if (screen.m_customIconCb) screen.m_customIconCb(); };
         t.items.push_back(std::move(it));
@@ -211,7 +211,7 @@ SettingsScreen::Tab settings::tabs::HomeNXTab::build(SettingsScreen& screen) {
     }
     {
         // Same flag the daemon drops when application mode fails on this console.
-        static constexpr const char* kAppletFlag = "sdmc:/switch/SwitchU/homebrew_applet_mode";
+        static constexpr const char* kAppletFlag = "sdmc:/switch/CardsNX/homebrew_applet_mode";
         std::error_code ec;
         SettingItem it;
         it.label = i18n.tr("settings.homenx.hb_app", "Sphaira as an application");
@@ -232,7 +232,7 @@ SettingsScreen::Tab settings::tabs::HomeNXTab::build(SettingsScreen& screen) {
     }
     {
         // WiiUMenuApp reads the same flag when a game starts.
-        static constexpr const char* kAskFlag = "sdmc:/config/SwitchU/ask_user";
+        static constexpr const char* kAskFlag = "sdmc:/config/CardsNX/ask_user";
         std::error_code ec;
         SettingItem it;
         it.label = i18n.tr("settings.homenx.ask_user", "Ask who's playing");
@@ -251,7 +251,7 @@ SettingsScreen::Tab settings::tabs::HomeNXTab::build(SettingsScreen& screen) {
     }
     {
         // WiiUMenuApp::lockScreenOn reads the same flag.
-        static constexpr const char* kLockFlag = "sdmc:/config/SwitchU/lock_screen";
+        static constexpr const char* kLockFlag = "sdmc:/config/CardsNX/lock_screen";
         std::error_code ec;
         SettingItem it;
         it.label = i18n.tr("settings.homenx.lock", "Lock screen");
@@ -305,7 +305,7 @@ SettingsScreen::Tab settings::tabs::HomeNXTab::build(SettingsScreen& screen) {
         it.label = i18n.tr("settings.homenx.lock_picture", "Lock screen picture");
         it.buttonLabel = i18n.tr("button.choose", "Choose");
         it.description = i18n.tr("settings.homenx.lock_picture_desc",
-            "Your own picture behind the clock, sharp (not frosted): from sdmc:/switch/SwitchU/lockscreen/ "
+            "Your own picture behind the clock, sharp (not frosted): from sdmc:/switch/CardsNX/lockscreen/ "
             "or your newest screenshots. CardsNX's lock screen shows it too.");
         it.type = ItemType::Action;
         it.onChange = [&screen](SettingItem&) { if (screen.m_lockPictureCb) screen.m_lockPictureCb(); };
@@ -313,7 +313,7 @@ SettingsScreen::Tab settings::tabs::HomeNXTab::build(SettingsScreen& screen) {
     }
     {
         // Read when HOME starts (main.cpp): 1920x1080 when docked.
-        static constexpr const char* kResolution = "sdmc:/config/SwitchU/resolution.txt";
+        static constexpr const char* kResolution = "sdmc:/config/CardsNX/resolution.txt";
         std::string want;
         std::getline(std::ifstream(kResolution), want);
         SettingItem it;
@@ -334,7 +334,7 @@ SettingsScreen::Tab settings::tabs::HomeNXTab::build(SettingsScreen& screen) {
     }
     {
         std::string installed = "build 0";
-        std::ifstream in("sdmc:/switch/SwitchU/homenx-build.txt");
+        std::ifstream in("sdmc:/switch/CardsNX/homenx-build.txt");
         std::getline(in, installed);
         SettingItem it;
         it.label = i18n.tr("settings.homenx.installed", "Installed version");

@@ -30,16 +30,18 @@ public:
     // HomeNX isn't starting homebrew: the Album opens it, and it keeps working
     // when HomeNX is removed. The Loader is installed only to start homebrew.
     static void restoreHbmenu();
-    // Frontend: copies NXToggle shipped in switch/SwitchU/bin/ to
+    // Frontend: copies NXToggle shipped in switch/CardsNX/bin/ to
     // switch/NXToggle/ (a running Toggle can't replace its own .nro).
     static void installBundledApps(); // the Toggle and the Discord overlay
     // Frontend: unpacks Atmosphere's sdmc:/atmosphere/hbl.nsp into
-    // switch/SwitchU/bin/hbl/ (main + main.npdm) for application-mode homebrew.
+    // switch/CardsNX/bin/hbl/ (main + main.npdm) for application-mode homebrew.
     static bool prepareHbl();
     // Hands the process to an .nro through hbloader (.nro build only).
     // applicationOnly: never the Album (applet mode); false if that's not possible.
     bool launchNro(const std::string& path, uint64_t hostTitleId = 0, AccountUid uid = {},
                    bool applicationOnly = false);
+    enum class NroMode { Default, Application, Applet };
+    bool launchNro(const std::string& path, uint64_t hostTitleId, AccountUid uid, NroMode mode);
     Result createMii();
     enum class FriendScreen { AddFriend, Requests };
     Result openFriendScreen(FriendScreen screen, AccountUid uid);
@@ -64,7 +66,7 @@ public:
     // while the game loads); closeForLaunch() then exits. false = not sent.
     bool requestLaunch(uint64_t titleId, AccountUid uid);
     void closeForLaunch();
-    void resumeApplication();
+    bool resumeApplication();
     void terminateApplication();
 
     void checkRunningApplication();

@@ -1,4 +1,5 @@
-
+#include <switchu/diagnostic.hpp>
+namespace diag = switchu::diagnostic;
 #include <switch.h>
 #include <switch/applets/friends_la.h>
 #include <cstdlib>
@@ -7,30 +8,36 @@
 #include <switchu/control_cache.hpp>
 #include <switchu/ns_ext.hpp>
 #include <switchu/file_log.hpp>
+#include <switchu/homebrew_playtime.hpp>
 #include <switchu/sd_commit.hpp>
 #include <switchu/time_budget.hpp>
 #include <switchu/lock_screen_policy.hpp>
 #include <switchu/lock_screen_preferences.hpp>
 #include "achievements_watch.hpp"
+#include "presence.hpp"
+#include "companion.hpp"
 #include "app_manager.hpp"
 #include "ecs.hpp"
 #include "library_applet_runner.hpp"
+#include "lifecycle.hpp"
+#include "launch_resources.hpp"
 #include "menu_launcher.hpp"
+#include "media_service.hpp"
 #include "system_action_queue.hpp"
 #include <cstdio>
 #include <cstring>
-#include <cctype>
-#include <map>
 #include <atomic>
 #include <mutex>
 #include <vector>
 #include <string>
+#include <iterator>
 #include <utility>
 #include <algorithm>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
-#include <iterator>
+#include <iomanip>
+#include <ctime>
 #include <system_error>
 
 using namespace switchu;
@@ -43,19 +50,7 @@ static bool g_accountReady = false;
 static bool g_nssuReady = false;
 static bool g_avmReady = false;
 static bool g_psmReady = false;
-static bool g_viReady = false;
-static bool g_wakeCovered = false;
-static uint64_t g_wakeCoverDeadline = 0;
-
-static void revealWakeDisplay() {
-    if (!g_viReady || !g_wakeCovered) return;
-    const Result rc = viSetContentVisibility(true);
-    switchu::FileLog::log("[wake-cover] reveal rc=0x%X", rc);
-    if (R_SUCCEEDED(rc)) {
-        g_wakeCovered = false;
-        g_wakeCoverDeadline = 0;
-    }
-}
+static std::atomic<bool> g_sleepInProgress{false};
 
 static bool g_hidReady = false;
 
@@ -68,27 +63,33 @@ extern "C" {
 }
 
 extern "C" void __appInit(void) {
+    diag::origin = armGetSystemTick();
+    diag::component = "daemon";
+    diag::begin("BOOT", "__appInit BEGIN");
     Result rc;
 
     svcOutputDebugString("[SwitchU-daemon] __appInit start", 34);
     daemon::initializeExternalContentAllocator();
 
-    rc = smInitialize();
+    diag::begin("IPC", "smInitialize BEGIN");
+    rc = diag::end("IPC", "smInitialize END", smInitialize());
     if (R_FAILED(rc)) {
         svcOutputDebugString("[SwitchU-daemon] smInitialize FAIL", 35);
-        diagAbortWithResult(MAKERESULT(Module_Libnx, 500));
+        diagAbortWithResult(rc);
     }
 
-    rc = fsInitialize();
+    diag::begin("IPC", "fsInitialize BEGIN");
+    rc = diag::end("IPC", "fsInitialize END", fsInitialize());
     if (R_FAILED(rc)) {
         svcOutputDebugString("[SwitchU-daemon] fsInitialize FAIL", 35);
-        diagAbortWithResult(MAKERESULT(Module_Libnx, 501));
+        diagAbortWithResult(rc);
     }
 
-    rc = appletInitialize();
+    diag::begin("IPC", "appletInitialize BEGIN");
+    rc = diag::end("IPC", "appletInitialize END", appletInitialize());
     if (R_FAILED(rc)) {
         svcOutputDebugString("[SwitchU-daemon] appletInitialize FAIL", 39);
-        diagAbortWithResult(MAKERESULT(Module_Libnx, 502));
+        diagAbortWithResult(rc);
     }
     svcOutputDebugString("[SwitchU-daemon] appletInitialize OK", 37);
 
@@ -97,12 +98,14 @@ extern "C" void __appInit(void) {
     if (!switchu::timebudget::syncBootTime())
         svcOutputDebugString("[SwitchU-daemon] time not available yet", 39);
 
-    rc = setsysInitialize();
+    diag::begin("IPC", "setsysInitialize BEGIN");
+    rc = diag::end("IPC", "setsysInitialize END", setsysInitialize());
     g_setsysReady = R_SUCCEEDED(rc);
     if (R_FAILED(rc))
         svcOutputDebugString("[SwitchU-daemon] setsysInitialize FAIL", 39);
 
-    rc = setInitialize();
+    diag::begin("IPC", "setInitialize BEGIN");
+    rc = diag::end("IPC", "setInitialize END", setInitialize());
     g_setReady = R_SUCCEEDED(rc);
     if (R_FAILED(rc))
         svcOutputDebugString("[SwitchU-daemon] setInitialize FAIL", 36);
@@ -113,60 +116,74 @@ extern "C" void __appInit(void) {
             hosversionSet(MAKEHOSVERSION(fw.major, fw.minor, fw.micro) | BIT(31));
     }
 
-    rc = nsInitialize();
+    diag::begin("IPC", "nsInitialize BEGIN");
+    rc = diag::end("IPC", "nsInitialize END", nsInitialize());
     if (R_FAILED(rc)) {
         svcOutputDebugString("[SwitchU-daemon] nsInitialize FAIL", 35);
         diagAbortWithResult(rc);
     }
     g_nsReady = true;
 
-    rc = ldrShellInitialize();
+    diag::begin("IPC", "ldrShellInitialize BEGIN");
+    rc = diag::end("IPC", "ldrShellInitialize END", ldrShellInitialize());
     if (R_FAILED(rc)) {
         svcOutputDebugString("[SwitchU-daemon] ldrShellInitialize FAIL", 41);
         diagAbortWithResult(rc);
     }
     g_ldrShellReady = true;
 
-    rc = accountInitialize(AccountServiceType_System);
+    diag::begin("IPC", "accountInitialize BEGIN");
+    rc = diag::end("IPC", "accountInitialize END", accountInitialize(AccountServiceType_System));
     if (R_FAILED(rc)) {
         svcOutputDebugString("[SwitchU-daemon] accountInitialize FAIL", 40);
         diagAbortWithResult(rc);
     }
     g_accountReady = true;
 
-    rc = nssuInitialize();
+    diag::begin("IPC", "nssuInitialize BEGIN");
+    rc = diag::end("IPC", "nssuInitialize END", nssuInitialize());
     g_nssuReady = R_SUCCEEDED(rc);
     if (R_FAILED(rc))
         svcOutputDebugString("[SwitchU-daemon] nssuInitialize FAIL", 37);
 
-    rc = avmInitialize();
+    diag::begin("IPC", "avmInitialize BEGIN");
+    rc = diag::end("IPC", "avmInitialize END", avmInitialize());
     g_avmReady = R_SUCCEEDED(rc);
     if (R_FAILED(rc))
         svcOutputDebugString("[SwitchU-daemon] avmInitialize FAIL", 36);
 
-    rc = psmInitialize();
+    diag::begin("IPC", "psmInitialize BEGIN");
+    rc = diag::end("IPC", "psmInitialize END", psmInitialize());
     g_psmReady = R_SUCCEEDED(rc);
     if (R_FAILED(rc))
         svcOutputDebugString("[SwitchU-daemon] psmInitialize FAIL", 36);
 
-    rc = viInitialize(ViServiceType_Manager);
-    g_viReady = R_SUCCEEDED(rc);
-    if (g_viReady) viSetContentVisibility(true); // recover any previous daemon exit
+    diag::begin("IPC", "viInitialize BEGIN");
+    rc = diag::end("IPC", "viInitialize END", viInitialize(ViServiceType_Manager));
+    if (R_SUCCEEDED(rc)) {
+        viSetContentVisibility(true); // recover upgrades from older builds
+        viExit();
+    }
     // No lbl session here: the daemon never sets the backlight, and lbl has few
     // sessions. Holding one left none for HOME's brightness slider (OutOfSessions).
 
-    rc = hidInitialize();
+    diag::begin("IPC", "hidInitialize BEGIN");
+    rc = diag::end("IPC", "hidInitialize END", hidInitialize());
     g_hidReady = R_SUCCEEDED(rc);
     if (R_FAILED(rc))
         svcOutputDebugString("[SwitchU-daemon] hidInitialize FAIL", 36);
 
-    rc = fsdevMountSdmc();
+    diag::begin("FS", "SD mount BEGIN");
+    rc = diag::end("FS", "SD mount END", fsdevMountSdmc());
     if (R_FAILED(rc)) {
         svcOutputDebugString("[SwitchU-daemon] fsdevMountSdmc FAIL", 37);
         svcSleepThread(100'000'000ULL);
-        rc = fsdevMountSdmc();
+        rc = diag::end("FS", "SD mount END", fsdevMountSdmc());
     }
 
+    if (R_SUCCEEDED(rc))
+        diag::start("sdmc:/config/CardsNX/diagnostic-daemon.log",
+                    "sdmc:/config/CardsNX/diagnostic-daemon.old");
     switchu::FileLog::open("daemon");
     switchu::FileLog::log("[daemon] __appInit complete (sd mount: 0x%X)", rc);
     switchu::FileLog::log("[daemon] services time=%d setsys=%d set=%d ns=%d ldr=%d account=%d nssu=%d avm=%d psm=%d hid=%d",
@@ -189,8 +206,6 @@ extern "C" void __appExit(void) {
     switchu::FileLog::close();
 
     if (g_hidReady) hidExit();
-    revealWakeDisplay();
-    if (g_viReady) viExit();
     if (g_psmReady) psmExit();
     if (g_avmReady) avmExit();
     if (g_nssuReady) nssuExit();
@@ -201,6 +216,7 @@ extern "C" void __appExit(void) {
     if (g_setsysReady) setsysExit();
 
     appletExit();
+    diag::stop();
     fsdevUnmountAll();
     fsExit();
     smExit();
@@ -218,6 +234,7 @@ static std::atomic<bool> g_eventGcMountFailure{false};
 static std::atomic<bool> g_batteryRefreshPending{true};
 static std::atomic<Result> g_eventGcMountRc{0};
 static bool g_initialEventSkipped = false;
+static bool g_bootCatalogDeferred = false;
 static uint64_t g_eventPollAt = 0; // the next view poll (system tick)
 static int  g_eventPollsRemaining = 0;
 // Polling application views touches enough NS state to stutter the menu. Keep
@@ -258,9 +275,9 @@ static uint64_t g_catalogHoldNs = 0;
 static constexpr uint64_t kCatalogHoldAfterHomeNs = 6'000'000'000ULL;
 static constexpr uint64_t kCatalogHoldAfterMenuLaunchNs = 3'000'000'000ULL;
 static constexpr uint64_t kCatalogHoldAfterMenuReadyNs = 200'000'000ULL;
-static constexpr const char* kAppCatalogPath = "sdmc:/config/SwitchU/applist.bin";
-static constexpr const char* kAppCatalogTmpPath = "sdmc:/config/SwitchU/applist.tmp";
-static constexpr const char* kAppCatalogBackupPath = "sdmc:/config/SwitchU/applist.bak";
+static constexpr const char* kAppCatalogPath = "sdmc:/config/CardsNX/applist.bin";
+static constexpr const char* kAppCatalogTmpPath = "sdmc:/config/CardsNX/applist.tmp";
+static constexpr const char* kAppCatalogBackupPath = "sdmc:/config/CardsNX/applist.bak";
 static std::mutex g_controlCacheQueueMutex;
 static std::vector<uint64_t> g_controlCacheQueue;
 static std::atomic<bool> g_controlCacheRefreshPending{false};
@@ -274,11 +291,10 @@ static bool g_pendingForegroundAppletHome = false;
 static bool g_pendingHomeMenuLaunch = false;
 static bool g_systemHasForeground = false; // confirmed by AE messages 1/2
 static smi::MenuStartMode g_pendingHomeMenuMode = smi::MenuStartMode::MainMenu;
-// HomeNX: a game started in the background while the menu closes; it gets the
-// screen as soon as the menu has exited.
-static bool g_launchForegroundPending = false;
 static const char* g_pendingHomeMenuSource = nullptr;
 static uint64_t g_pendingHomeMenuStartedAt = 0;
+static uint64_t g_pendingHomeMenuRetryAt = 0;
+static constexpr uint64_t kHomeMenuRetryNs = 2'000'000'000ULL;
 // HomeNX: when the menu asked for something that only happens once it has
 // closed (a game, an applet), and it hasn't closed yet. See forceMenuGone().
 static uint64_t g_menuExitExpectedAt = 0;
@@ -290,7 +306,7 @@ static PsmChargerType g_lastChargerType = (PsmChargerType)0xFF;
 
 static bool shouldDeferViewPolling() {
     // HomeNX: nothing slow on this thread while HOME is being opened.
-    if (g_pendingHomeMenuLaunch) return true;
+    if (g_sleepInProgress.load() || g_pendingHomeMenuLaunch) return true;
     return daemon::app::isRunning() &&
            daemon::app::hasForeground() &&
            !daemon::menu_la::isActive() &&
@@ -477,7 +493,7 @@ static bool writeAppCatalogFile(bool* outSkipped = nullptr) {
     std::error_code fsEc;
     std::filesystem::create_directory("sdmc:/config", fsEc);
     fsEc.clear();
-    std::filesystem::create_directory("sdmc:/config/SwitchU", fsEc);
+    std::filesystem::create_directory("sdmc:/config/CardsNX", fsEc);
 
     std::ofstream f(kAppCatalogTmpPath, std::ios::binary | std::ios::trunc);
     if (!f.is_open()) {
@@ -900,6 +916,7 @@ static void logHomeState(const char* source, const char* stage) {
                           daemon::menu_la::hasHolder() ? 1 : 0,
                           daemon::menu_la::isActive() ? 1 : 0,
                           g_foregroundAppletActive ? 1 : 0);
+
 }
 
 // The game may own the screen: in the foreground, or started in the background
@@ -927,6 +944,62 @@ static bool takeForegroundFromRunningApp(const char* source) {
     return true;
 }
 
+// The game title borrowed to run homebrew in application mode.
+static uint64_t g_homebrewHostTitleId = 0;
+static std::string g_homebrewPlayPath;
+static uint64_t g_homebrewPlayStarted = 0;
+static bool g_homebrewAppletRunning = false;
+static bool g_homebrewCountLaunch = false;
+
+static void startHomebrewPlayClock() {
+    if (!g_homebrewPlayPath.empty() && !g_homebrewPlayStarted && !g_sleepInProgress)
+        g_homebrewPlayStarted = armGetSystemTick();
+}
+
+static void stopHomebrewPlayClock() {
+    if (!g_homebrewPlayStarted)
+        return;
+    const uint64_t elapsed = armTicksToNs(armGetSystemTick() - g_homebrewPlayStarted);
+    g_homebrewPlayStarted = 0;
+    if (elapsed < 1'000'000'000ULL)
+        return;
+    std::ofstream log(homebrew::kPlayLog, std::ios::app);
+    const auto now = std::max<std::time_t>(0, std::time(nullptr));
+    log << elapsed << ' ' << now << ' ' << g_homebrewCountLaunch
+        << ' ' << std::quoted(g_homebrewPlayPath) << '\n';
+    log.close();
+    if (log)
+        g_homebrewCountLaunch = false;
+}
+
+static std::string requestedHomebrewPath() {
+    std::string target;
+    std::getline(std::ifstream("sdmc:/config/CardsNX/hbl_next.txt"), target);
+    if (target == "hbmenu") {
+        target = "sdmc:/hbmenu.nro";
+    } else if (target == "sphaira") {
+        std::string configuredPath;
+        std::getline(std::ifstream("sdmc:/config/CardsNX/sphaira_path.txt"), configuredPath);
+        for (const std::string& path : {std::string("sdmc:/switch/CardsNX/bin/sphaira.nro"),
+                                       configuredPath, std::string("sdmc:/switch/sphaira/sphaira.nro"),
+                                       std::string("sdmc:/switch/sphaira.nro")}) {
+            std::error_code ec;
+            if (std::filesystem::is_regular_file(path, ec)) {
+                target = path;
+                break;
+            }
+        }
+    }
+    if (target.rfind("sdmc:/", 0) != 0)
+        target.clear();
+    return target;
+}
+
+static void beginHomebrewPlaySession() {
+    g_homebrewPlayPath = requestedHomebrewPath();
+    g_homebrewCountLaunch = true;
+}
+
 static Result startControlCacheWorker();
 static void stopControlCacheWorker();
 static Result startEventManager();
@@ -935,19 +1008,30 @@ static void stopEventManager();
 static bool closeHomebrewApp(const char* why);
 
 static Result launchPendingHomeMenu() {
-    if (!g_pendingHomeMenuLaunch)
+    if (!g_pendingHomeMenuLaunch || !g_systemHasForeground || g_sleepInProgress
+        || g_foregroundAppletActive || daemon::menu_la::hasHolder())
         return 0;
+    daemon::app::onHomeSuspend();
+    stopHomebrewPlayClock();
     // HomeNX: homebrew running in a borrowed game (Sphaira) stays open on HOME, to
     // resume as a game is, when CardsNX is HOME (it knows which app runs in that
     // game) -- unless its Settings > Home > Keep homebrew open is off (this file).
     // Otherwise it closes, and that game isn't left "open".
-    std::error_code closeEc;
-    std::string frontend;
-    std::getline(std::ifstream("sdmc:/config/SwitchU/frontend.txt"), frontend);
     const auto mode = g_pendingHomeMenuMode;
-    if (mode != smi::MenuStartMode::WakeUp && (frontend.rfind("cards", 0) != 0
-        || std::filesystem::exists("sdmc:/config/SwitchU/homebrew_close_on_home", closeEc)))
-        closeHomebrewApp("home");
+    if (g_homebrewHostTitleId && mode == smi::MenuStartMode::MainMenu) {
+        std::error_code closeEc;
+        std::string frontend;
+        std::getline(std::ifstream("sdmc:/config/CardsNX/frontend.txt"), frontend);
+        if (frontend.rfind("cards", 0) != 0
+            || std::filesystem::exists("sdmc:/config/CardsNX/homebrew_close_on_home", closeEc))
+        {
+            diag::begin("APP", "Close homebrew host on HOME BEGIN");
+            const bool closed = closeHomebrewApp("home");
+            diag::log(closed ? diag::Level::Info : diag::Level::Warn, "APP",
+                      closed ? "Homebrew host closed" : "Homebrew host close incomplete");
+            diag::stage.store("daemon main loop");
+        }
+    }
 
     const char* source = g_pendingHomeMenuSource ? g_pendingHomeMenuSource : "home";
     const uint64_t startedAt = g_pendingHomeMenuStartedAt;
@@ -957,19 +1041,22 @@ static Result launchPendingHomeMenu() {
     g_pendingHomeMenuMode = smi::MenuStartMode::MainMenu;
     g_pendingHomeMenuSource = nullptr;
     g_pendingHomeMenuStartedAt = 0;
+    g_pendingHomeMenuRetryAt = 0;
 
     const auto status = buildSystemStatus();
     switchu::FileLog::log(
         "[%s] HOME foreground acquired; launching menu mode=%u status.running=%d suspended=0x%016lX",
         source, static_cast<u32>(mode), status.app_running ? 1 : 0, status.suspended_app_id);
     const uint64_t launchStartedAt = armGetSystemTick();
-    const Result rc = daemon::menu_la::launch(mode, status);
-    if (R_FAILED(rc) && mode == smi::MenuStartMode::WakeUp) {
+    diag::begin("SMI", "HOME transition BEGIN");
+    const Result rc = diag::end("SMI", "HOME transition END", daemon::menu_la::launch(mode, status));
+    diag::stage.store("daemon main loop");
+    if (R_FAILED(rc)) {
         g_pendingHomeMenuLaunch = true;
         g_pendingHomeMenuMode = mode;
-        g_pendingHomeMenuSource = "wake-lock-retry";
-        g_pendingHomeMenuStartedAt = armGetSystemTick();
-        appletRequestToGetForeground();
+        g_pendingHomeMenuSource = source;
+        g_pendingHomeMenuStartedAt = startedAt;
+        g_pendingHomeMenuRetryAt = armGetSystemTick() + armNsToTicks(kHomeMenuRetryNs);
     }
     const uint64_t launchDoneAt = armGetSystemTick();
     switchu::FileLog::log(
@@ -986,7 +1073,7 @@ static Result launchPendingHomeMenu() {
 }
 
 static bool menuExitExpected() {
-    return daemon::menu_la::hasHolder() && (g_launchForegroundPending || !g_actionQueue.empty());
+    return daemon::menu_la::hasHolder() && !g_actionQueue.empty();
 }
 
 // HomeNX: the menu said it was closing but its process is still there. Whatever
@@ -996,19 +1083,12 @@ static void forceMenuGone(const char* why) {
     switchu::FileLog::logCommit("[menu] still open %lums after asking to close (%s); closing it",
         static_cast<unsigned long>(g_menuExitExpectedAt
             ? armTicksToNs(armGetSystemTick() - g_menuExitExpectedAt) / 1'000'000ULL : 0), why);
-    daemon::menu_la::terminateWithin(1'000'000'000ULL);
-    g_menuExitExpectedAt = 0;
-    if (g_launchForegroundPending) {
-        g_launchForegroundPending = false;
-        Result fgRc = daemon::app::resume();
-        for (int i = 0; R_FAILED(fgRc) && i < 6 && daemon::app::isRunning(); ++i) {
-            svcSleepThread(40'000'000ULL);
-            fgRc = daemon::app::resume();
-        }
-        switchu::FileLog::logCommit("[menu] early-launched game takes the screen rc=0x%X", fgRc);
-        if (R_FAILED(fgRc))
-            daemon::menu_la::launch(smi::MenuStartMode::MainMenu, buildSystemStatus());
+    const Result rc = daemon::menu_la::terminateWithin(1'000'000'000ULL);
+    if (R_FAILED(rc) && daemon::menu_la::hasHolder()) {
+        g_menuExitExpectedAt = armGetSystemTick();
+        return;
     }
+    g_menuExitExpectedAt = 0;
 }
 
 static void requestPowerStateChange(const char* source, bool reboot) {
@@ -1042,7 +1122,7 @@ static void noteSleep(char what) {
     switchu::timebudget::FullScope time;
     u64 now = 0;
     if (R_FAILED(timeGetCurrentTime(TimeType_UserSystemClock, &now)) || now == 0) return;
-    constexpr const char* kPath = "sdmc:/config/SwitchU/sleep.log";
+    constexpr const char* kPath = "sdmc:/config/CardsNX/sleep.log";
     std::error_code ec;
     const auto size = std::filesystem::file_size(kPath, ec);
     if (!ec && size > 64 * 1024) std::filesystem::remove(kPath, ec); // (years of sleeps; only recent ones matter much)
@@ -1053,41 +1133,46 @@ static void noteSleep(char what) {
 }
 
 static void startSleepSequence(const char* source) {
+    if (g_sleepInProgress)
+        return;
+    diag::log(diag::Level::Info, "POWER", "Sleep entry");
+    daemon::lifecycle::manager().record(daemon::lifecycle::Event::Sleep,
+        armGetSystemTick(), daemon::lifecycle::Component::Daemon,
+        daemon::lifecycle::State::Suspended);
+    diag::stage.store(nullptr);
+    g_sleepInProgress = true;
+    stopHomebrewPlayClock();
     switchu::FileLog::logCommit("[power] sleep requested source=%s menuActive=%d",
                                 source, daemon::menu_la::isActive() ? 1 : 0);
-    // Do not acquire/lock foreground or create a menu while AM is entering
-    // sleep. Defer an absent menu's locked launch until the Wakeup event.
-    if (g_viReady && lock_screen::enabled() && daemon::app::isRunning()
-        && !daemon::menu_la::isActive()) {
-        const Result coverRc = viSetContentVisibility(false);
-        switchu::FileLog::log("[wake-cover] cover before sleep rc=0x%X", coverRc);
-        g_wakeCovered = R_SUCCEEDED(coverRc);
-        g_wakeCoverDeadline = 0; // the recovery timer starts on wake
-    }
     noteSleep('S');
     pushNotification(smi::MenuMessage::SleepSequence);
+    // (homenx) The SD card's FAT committed before the console goes under: a
+    // battery that runs out asleep then leaves nothing half written.
     switchu::FileLog::log("[power] menu notified; committing SD before sleep");
     switchu::commitSdCard("sleep");
     switchu::FileLog::log("[power] SD commit returned");
-    svcSleepThread(50'000'000ULL);
-    if (lock_screen::enabled() && daemon::app::isRunning()) {
-        // Discard AM's cached game transition image. This changes no foreground
-        // ownership and does not hide the display or require a later unblank.
+    if (lock_screen::enabled()) {
         const Result captureRc = appletInvalidateTransitionLayer();
         switchu::FileLog::log("[power] clear game transition before sleep rc=0x%X", captureRc);
     }
+
     switchu::FileLog::logCommit("[power] calling StartSleepSequence");
-    const Result rc = appletStartSleepSequence(true);
+    const Result rc = diag::end("POWER", "Sleep request END", appletStartSleepSequence(true));
     switchu::FileLog::log("[power] StartSleepSequence rc=0x%X", rc); // no SD commit while AM enters sleep
     if (R_FAILED(rc)) {
-        revealWakeDisplay();
+        g_sleepInProgress = false;
+        daemon::lifecycle::manager().record(daemon::lifecycle::Event::Wake,
+            armGetSystemTick(), daemon::lifecycle::Component::Daemon,
+            daemon::lifecycle::State::Active, rc);
+        noteSleep('W');
+        diag::log(diag::Level::Info, "POWER", "Sleep ended");
+        if (g_homebrewAppletRunning || daemon::app::hasForeground()) startHomebrewPlayClock();
         pushNotification(smi::MenuMessage::WakeUp);
     }
 }
 
 static void startPowerSequence(const char* source, smi::SystemMessage action) {
     cancelViewPolling(source);
-    takeForegroundFromRunningApp(source);
 
     // Sleep keeps the filesystem mounted and the daemon alive. Stopping its
     // workers here would leave notifications and metadata caching disabled
@@ -1097,6 +1182,8 @@ static void startPowerSequence(const char* source, smi::SystemMessage action) {
         return;
     }
 
+    stopHomebrewPlayClock();
+    takeForegroundFromRunningApp(source);
     g_powerSequenceStarted.store(true);
 
     // The menu committed its writers before sending this command. The daemon
@@ -1146,8 +1233,11 @@ static void startPowerSequence(const char* source, smi::SystemMessage action) {
 static void openMenuFromHome(const char* source) {
     const uint64_t homeStartedAt = armGetSystemTick();
     logHomeState(source, "request");
+    if (g_homebrewHostTitleId || g_homebrewAppletRunning)
+        diag::log(diag::Level::Info, "SMI", "HOME pressed during homebrew");
     cancelViewPolling("home");
 
+    if (g_sleepInProgress) return;
     if (g_pendingHomeMenuLaunch) {
         switchu::FileLog::log("[%s] HOME ignored: foreground handoff already pending", source);
         return;
@@ -1164,20 +1254,13 @@ static void openMenuFromHome(const char* source) {
         forceMenuGone(source);
     }
 
-    if (!daemon::menu_la::isActive() && !g_foregroundAppletActive && appMayOwnScreen()) {
-        if (!takeForegroundFromRunningApp(source)) {
-            switchu::FileLog::log("[%s] HOME aborted: foreground request failed", source);
-            return;
-        }
-
-        // appletRequestToGetForeground() only queues the ownership transfer.
-        // Creating an AllForeground library applet before AE confirms message 1
-        // races qlaunch's own foreground transition and can crash the daemon.
+    if (!daemon::menu_la::hasHolder() && !g_foregroundAppletActive) {
+        // AM announces ownership separately from accepting the foreground request.
         g_pendingHomeMenuLaunch = true;
         g_pendingHomeMenuMode = smi::MenuStartMode::MainMenu;
         g_pendingHomeMenuSource = source;
         g_pendingHomeMenuStartedAt = homeStartedAt;
-        switchu::FileLog::log("[%s] HOME waiting for ChangeIntoForeground", source);
+        g_pendingHomeMenuRetryAt = 0;
         return;
     }
 
@@ -1187,12 +1270,6 @@ static void openMenuFromHome(const char* source) {
     } else if (g_foregroundAppletActive) {
         switchu::FileLog::log("[%s] HOME requested while foreground applet active", source);
         g_pendingForegroundAppletHome = true;
-    } else {
-        switchu::FileLog::log("[%s] HOME no app/menu active; launching MainMenu", source);
-        Result menuRc = daemon::menu_la::launch(smi::MenuStartMode::MainMenu, buildSystemStatus());
-        switchu::FileLog::log("[%s] HOME MainMenu launch rc=0x%X", source, menuRc);
-        if (R_SUCCEEDED(menuRc))
-            armCatalogHold(kCatalogHoldAfterMenuLaunchNs);
     }
 }
 
@@ -1235,6 +1312,10 @@ static bool sendViewFlagsUpdates() {
             }
         }
         if (newFlags != oldFlags) {
+            if ((oldFlags & switchu::ns::AppViewFlag_IsDownloading) && !(newFlags & switchu::ns::AppViewFlag_IsDownloading)
+                && (newFlags & switchu::ns::AppViewFlag_CanLaunch))
+                switchu::daemon::achievements_watch::alertPhone("Download finished: "
+                                                                + switchu::daemon::presence::detail::gameName(records[i].id));
             pushNotification(smi::MenuMessage::AppViewFlagsUpdate,
                              records[i].id, newFlags);
             ++pushed;
@@ -1308,6 +1389,56 @@ static bool handleGeneralChannel() {
     return true;
 }
 
+static void finishSleepSequence() {
+    if (g_sleepInProgress.exchange(false)) {
+        noteSleep('W');
+        diag::log(diag::Level::Info, "POWER", "Sleep ended");
+        daemon::lifecycle::manager().record(daemon::lifecycle::Event::Wake,
+            armGetSystemTick(), daemon::lifecycle::Component::Daemon,
+            daemon::lifecycle::State::Active);
+    }
+    switchu::FileLog::log("[power] wake");
+    g_batteryRefreshPending.store(true);
+    const bool lockEnabled = lock_screen::enabled();
+    if (g_foregroundAppletActive && !lockEnabled) {
+        if (g_homebrewAppletRunning) startHomebrewPlayClock();
+        return;
+    }
+
+    if (lockEnabled)
+        appletInvalidateTransitionLayer();
+    const auto target = lock_screen::wakeTarget(lockEnabled,
+        daemon::menu_la::isActive(), daemon::app::isRunning());
+    if (target == lock_screen::WakeTarget::LockedMenu) {
+        g_pendingHomeMenuLaunch = true;
+        g_pendingHomeMenuMode = smi::MenuStartMode::WakeUp;
+        g_pendingHomeMenuSource = "wake-lock";
+        g_pendingHomeMenuStartedAt = armGetSystemTick();
+        g_pendingHomeMenuRetryAt = 0;
+        if (g_foregroundAppletActive) {
+            g_pendingForegroundAppletHome = true;
+            return;
+        }
+    }
+    if (g_pendingHomeMenuLaunch) {
+        g_pendingHomeMenuRetryAt = 0;
+        return;
+    }
+    if (target == lock_screen::WakeTarget::ExistingMenu) {
+        pushNotification(smi::MenuMessage::WakeUp);
+        appletRequestToGetForeground();
+        return;
+    }
+    if (target == lock_screen::WakeTarget::Application) {
+        if (daemon::app::hasForeground() || R_SUCCEEDED(daemon::app::resume())) {
+            g_systemHasForeground = false;
+            startHomebrewPlayClock();
+            return;
+        }
+    }
+    openMenuFromHome("wake");
+}
+
 static bool handleAppletMessages() {
     u32 msg = 0;
     Result rc = appletGetMessage(&msg);
@@ -1315,16 +1446,15 @@ static bool handleAppletMessages() {
         return false;
 
     switchu::FileLog::log("[ae] msg=%u", msg);
-    // The screen hidden for sleep is shown again 8 s after the wake at the latest. A wake that came
-    // without its own message (after a long sleep) left it hidden for good: a black screen until a
-    // restart (#51). Pressing HOME or docking means it's awake.
-    if (g_wakeCovered && !g_wakeCoverDeadline && (msg == 20 || msg == 30)) // (HOME pressed, docked or undocked: awake for sure)
-        g_wakeCoverDeadline = armGetSystemTick() + armNsToTicks(8'000'000'000ULL);
     switch (msg) {
         case 1:
         switchu::FileLog::log("[ae] -> ChangeIntoForeground");
+        if (!g_systemHasForeground)
+            g_pendingHomeMenuRetryAt = 0;
         g_systemHasForeground = true;
-        launchPendingHomeMenu();
+        daemon::lifecycle::manager().record(daemon::lifecycle::Event::HomeForeground,
+            armGetSystemTick(), daemon::lifecycle::Component::HomeMenu,
+            daemon::lifecycle::State::Active);
         break;
 
         case 2:
@@ -1333,10 +1463,16 @@ static bool handleAppletMessages() {
         // state, so there is no extra holder to clean up here.
         switchu::FileLog::log("[ae] -> ChangeIntoBackground");
         g_systemHasForeground = false;
+        daemon::lifecycle::manager().record(daemon::lifecycle::Event::HomeBackground,
+            armGetSystemTick(), daemon::lifecycle::Component::HomeMenu,
+            daemon::lifecycle::State::Background);
         break;
 
         case 20:
-        openMenuFromHome("ae");
+        if (g_sleepInProgress)
+            finishSleepSequence();
+        else
+            openMenuFromHome("ae");
         break;
 
         case 22: // DetectShortPressingPowerButton
@@ -1352,61 +1488,15 @@ static bool handleAppletMessages() {
             break;
         }
         switchu::FileLog::log("[ae] -> Sleep (msg=%u)", msg);
-        // Keep the application accessor; reacquire its screen only after wake.
-        daemon::app::onHomeSuspend();
         // The console is going under on its own (idle plan or power button):
         // the menu needs the same handoff as a menu-initiated sleep.
         startSleepSequence("applet-sleep");
         break;
 
         case 26:
-        {
         switchu::FileLog::logCommit("[ae] -> Wakeup");
-        noteSleep('W');
-        if (g_wakeCovered) g_wakeCoverDeadline = armGetSystemTick() + armNsToTicks(8'000'000'000ULL);
-        if (lock_screen::enabled()) {
-            const Result captureRc = appletInvalidateTransitionLayer();
-            switchu::FileLog::log("[wake-lock] clear transition image rc=0x%X", captureRc);
-        }
-        g_batteryRefreshPending.store(true);
-        const auto target = lock_screen::wakeTarget(lock_screen::enabled(),
-            daemon::menu_la::isActive(), daemon::app::isRunning());
-        if (target == lock_screen::WakeTarget::LockedMenu) {
-            // The menu exits when a game starts. Wake therefore needs a fresh
-            // menu with an explicit lock intent, not an automatic app::resume().
-            daemon::app::onHomeSuspend();
-            g_launchForegroundPending = false;
-            g_pendingHomeMenuLaunch = true;
-            g_pendingHomeMenuMode = smi::MenuStartMode::WakeUp;
-            g_pendingHomeMenuSource = "wake-lock";
-            g_pendingHomeMenuStartedAt = armGetSystemTick();
-            const Result rc = appletRequestToGetForeground();
-            switchu::FileLog::log("[ae] wake lock waiting for ChangeIntoForeground rc=0x%X", rc);
-            // Some wake sequences deliver foreground confirmation before
-            // Wakeup. Already-confirmed ownership will not emit another change.
-            if (R_SUCCEEDED(rc) && g_systemHasForeground) launchPendingHomeMenu();
-            break;
-        }
-        // Deliver wake before requesting the menu foreground, so it can put
-        // the lock screen up before its first visible frame.
-        if (daemon::menu_la::isActive())
-            pushNotification(smi::MenuMessage::WakeUp);
-        if (target == lock_screen::WakeTarget::Application) {
-            Result rc = daemon::app::resume();
-            if (R_FAILED(rc)) {
-                switchu::FileLog::log("[ae] wake resume FAIL: 0x%X", rc);
-                appletRequestToGetForeground();
-            } else {
-                switchu::FileLog::log("[ae] wake resume OK");
-            }
-        } else {
-            appletRequestToGetForeground();
-        }
-        if (!daemon::menu_la::isActive() && !daemon::app::isRunning()) {
-            daemon::menu_la::launch(smi::MenuStartMode::MainMenu, buildSystemStatus());
-        }
+        finishSleepSequence();
         break;
-        }
     }
     return true;
 }
@@ -1415,6 +1505,8 @@ static bool handleAppletMessages() {
 // as CardsNX does when it runs over a game). AM keeps the request for the
 // system applet: Nintendo's HOME takes it; this one never did, so nothing
 // started. It goes through the same queue as HOME's launches.
+static void startMusicModule(const char* why); // (below: YouTube Music's module, started by HOME)
+
 static void takeLaunchRequests() {
     AppletApplication requested{};
     while (R_SUCCEEDED(appletPopLaunchRequestedApplication(&requested))) {
@@ -1432,6 +1524,60 @@ static void takeLaunchRequests() {
     }
 }
 
+// HomeNX: the companion app asked for a game, or changed CardsNX's settings. The menu does both (the
+// game the usual way, as if chosen there); with a game on screen HOME opens first, as a HOME press.
+static u64 g_phoneLaunch = 0, g_phoneLaunchAt = 0;
+static void takeCompanionAsks() {
+    if (switchu::daemon::companion::takeSettingsNews()) pushNotification(smi::MenuMessage::CompanionSettings);
+    if (const int p = switchu::daemon::companion::takePower()) { // the phone: sleep, power off, restart
+        switchu::FileLog::log("[companion] power %d asked", p);
+        startPowerSequence("companion", p == 1 ? smi::SystemMessage::EnterSleep : p == 2 ? smi::SystemMessage::Shutdown
+                                                                                         : smi::SystemMessage::Reboot);
+        return;
+    }
+    if (const u64 tid = switchu::daemon::companion::takeLaunch()) {
+        g_phoneLaunch = tid;
+        g_phoneLaunchAt = armGetSystemTick();
+        switchu::FileLog::log("[companion] launch 0x%016lX asked", tid);
+        if (!daemon::menu_la::isActive()) openMenuFromHome("companion");
+    }
+    if (!g_phoneLaunch) return;
+    if (daemon::menu_la::isActive()) {
+        pushNotification(smi::MenuMessage::CompanionLaunch, g_phoneLaunch);
+        g_phoneLaunch = 0;
+    } else if (armTicksToNs(armGetSystemTick() - g_phoneLaunchAt) > 20'000'000'000ULL) {
+        g_phoneLaunch = 0; // (HOME never came: dropped)
+    }
+}
+
+// HomeNX: every game's time on screen, in the homebrew play log as "title:<id>". CardsNX uses it
+// only where the console's own log has nothing: NRO forwarders, whose NACP turns that log off.
+static void countGamePlay() {
+    static uint64_t tid = 0, since = 0, session = 0;
+    static bool launch = false;
+    const auto snap = daemon::app::snapshot();
+    const bool on = daemon::app::isRunning() && daemon::app::hasForeground() && snap.titleId != g_homebrewHostTitleId
+                    && !g_sleepInProgress;
+    const uint64_t now = on ? snap.titleId : 0;
+    if (now == tid) return;
+    if (tid) {
+        const uint64_t elapsed = armTicksToNs(armGetSystemTick() - since);
+        if (elapsed >= 1'000'000'000ULL) {
+            char id[24];
+            std::snprintf(id, sizeof(id), "title:%016lX", static_cast<unsigned long>(tid));
+            std::ofstream(homebrew::kPlayLog, std::ios::app) << elapsed << ' ' << std::max<std::time_t>(0, std::time(nullptr)) << ' '
+                                                             << launch << ' ' << std::quoted(std::string(id)) << '\n';
+            launch = false;
+        }
+    }
+    tid = now;
+    since = armGetSystemTick();
+    if (now && snap.sessionId != session) { // (a new start of it: one launch)
+        session = snap.sessionId;
+        launch = true;
+    }
+}
+
 static bool pumpForegroundAppletMessages() {
     wakeControlCacheIfUndeferred();
     const bool general = handleGeneralChannel();
@@ -1446,13 +1592,11 @@ static bool consumeForegroundAppletHomeRequest() {
     return true;
 }
 
-// HomeNX: the title currently borrowed to run homebrew as an application.
-static uint64_t g_homebrewHostTitleId = 0;
 static uint64_t g_homebrewLaunchedAt = 0;
 // Settings > HomeNX "Sphaira as an application" off (it writes "settings" in it):
 // the menu uses the Album. Older builds wrote it themselves after one failed
 // launch, which turned application mode off for good; those are cleared at boot.
-static constexpr const char* kHomebrewAppletFlag = "sdmc:/switch/SwitchU/homebrew_applet_mode";
+static constexpr const char* kHomebrewAppletFlag = "sdmc:/switch/CardsNX/homebrew_applet_mode";
 
 static void clearAutoAppletFlag() {
     std::FILE* f = std::fopen(kHomebrewAppletFlag, "r");
@@ -1468,60 +1612,18 @@ static void clearAutoAppletFlag() {
 
 // The menu sets this for homebrew that must run as an application (Nextendo):
 // if that fails, back to HOME, never the Album (applet mode).
-static constexpr const char* kApplicationOnlyFlag = "sdmc:/config/SwitchU/homebrew_application_only";
+static constexpr const char* kApplicationOnlyFlag = "sdmc:/config/CardsNX/homebrew_application_only";
 
-// Atmosphère starts the homebrew loader in place of the Album unless it was set
-// up otherwise (override_config.ini [hbl_config]: other programs, or a key that
-// has to be held). Then the Album fallback only opened the Album.
-static bool albumRunsHbl() {
-    std::FILE* f = std::fopen("sdmc:/atmosphere/config/override_config.ini", "r");
-    if (!f) return true; // Atmosphère's default: the Album, unless R is held
-    std::map<std::string, std::string> programs, keys; // by their suffix: "" or "_0", "_1", ...
-    bool inHbl = false;
-    char line[256];
-    while (std::fgets(line, sizeof(line), f)) {
-        std::string s;
-        for (const char* c = line; *c; ++c)
-            if (!std::isspace(static_cast<unsigned char>(*c))) s += static_cast<char>(std::tolower(static_cast<unsigned char>(*c)));
-        if (s.empty() || s[0] == ';' || s[0] == '#') continue;
-        if (s[0] == '[') {
-            inHbl = s == "[hbl_config]";
-            continue;
-        }
-        const size_t eq = s.find('=');
-        if (!inHbl || eq == std::string::npos) continue;
-        const std::string k = s.substr(0, eq), v = s.substr(eq + 1);
-        for (const char* base : {"program_id", "title_id"})
-            if (k.rfind(base, 0) == 0) programs[k.substr(std::strlen(base))] = v;
-        if (k.rfind("override_key", 0) == 0) keys[k.substr(std::strlen("override_key"))] = v;
-    }
-    std::fclose(f);
-    if (programs.empty()) return true;
-    for (const auto& [suffix, program] : programs)
-        if (program == "010000000000100d" || program == "0x010000000000100d") {
-            const auto key = keys.find(suffix);
-            return key == keys.end() || key->second.empty() || key->second[0] == '!'; // "!R": unless R is held
-        }
-    return false;
-}
-
-static void fallBackToAlbum(const char* why) {
-    bool applicationOnly = false;
-    if (std::FILE* only = std::fopen(kApplicationOnlyFlag, "r")) {
-        std::fclose(only);
-        std::remove(kApplicationOnlyFlag);
-        applicationOnly = true;
-    }
-    if (applicationOnly || !albumRunsHbl()) {
-        switchu::FileLog::log("[homebrew] application mode failed (%s); %s, back to HOME", why,
-                              applicationOnly ? "application only" : "the Album doesn't run homebrew here");
+static void fallBackToHomebrewApplet(const char* why) {
+    if (std::remove(kApplicationOnlyFlag) == 0) {
+        switchu::FileLog::log("[homebrew] application-only launch failed (%s)", why);
         daemon::menu_la::launch(smi::MenuStartMode::MainMenu, buildSystemStatus());
         return;
     }
-    switchu::FileLog::log("[homebrew] application mode failed (%s); using Album this once", why);
-    daemon::SystemAction album{};
-    album.type = daemon::SystemActionType::OpenAlbum;
-    g_actionQueue.enqueue(album);
+    switchu::FileLog::log("[homebrew] application mode failed (%s); using applet mode", why);
+    daemon::SystemAction action{};
+    action.type = daemon::SystemActionType::LaunchHomebrewApplet;
+    g_actionQueue.enqueue(action);
 }
 
 // Games to borrow for homebrew as an application: the menu's pick, then a few
@@ -1530,7 +1632,6 @@ static void fallBackToAlbum(const char* why) {
 static std::vector<uint64_t> homebrewHostCandidates(uint64_t preferred) {
     using namespace switchu::ns;
     std::vector<uint64_t> out;
-    if (preferred && (preferred >> 56) != 0x05) out.push_back(preferred);
     std::vector<ExtApplicationRecord> records;
     std::vector<ExtApplicationView> views;
     if (listApplicationRecords(records, "hbhost") && queryApplicationViews(records, views, "hbhost"))
@@ -1546,6 +1647,8 @@ static std::vector<uint64_t> homebrewHostCandidates(uint64_t preferred) {
 
 static void releaseHomebrewHost() {
     if (g_homebrewHostTitleId == 0) return;
+    stopHomebrewPlayClock();
+    g_homebrewPlayPath.clear();
     const Result rc = daemon::unregisterExternalContent(g_homebrewHostTitleId);
     switchu::FileLog::log("[homebrew] released host 0x%016lX rc=0x%X", g_homebrewHostTitleId, rc);
     g_homebrewHostTitleId = 0;
@@ -1554,6 +1657,7 @@ static void releaseHomebrewHost() {
 static bool closeHomebrewApp(const char* why) {
     if (g_homebrewHostTitleId == 0 || !daemon::app::isRunning())
         return false;
+    stopHomebrewPlayClock();
     const Result rc = daemon::app::kill();
     switchu::FileLog::log("[homebrew] closed on %s rc=0x%X", why, rc);
     releaseHomebrewHost();
@@ -1562,14 +1666,43 @@ static bool closeHomebrewApp(const char* why) {
 
 static Result launchLibraryApplet(AppletId id, const char* name,
                                   const void* inData = nullptr, size_t inDataSize = 0,
-                                  u32 libAppletVersion = 0) {
+                                  u32 libAppletVersion = 0, void (*reportStage)(const char*, Result) = nullptr) {
     switchu::FileLog::log("[applet] launching %s id=0x%X version=0x%X in=%zu",
                           name, (u32)id, libAppletVersion, inDataSize);
     Result fgRc = appletRequestToGetForeground();
     switchu::FileLog::log("[applet] %s RequestToGetForeground rc=0x%X", name, fgRc);
 
+    if (reportStage) reportStage("request foreground", fgRc);
     g_foregroundAppletActive = true;
     g_pendingForegroundAppletHome = false;
+    if (reportStage && daemon::app::isRunning()) {
+        // A launchable holder does not establish that the daemon has focus.
+        // Process AM's ownership notification before starting the replacement.
+        const auto start = armGetSystemTick();
+        constexpr uint64_t timeout = 2'000'000'000ULL;
+        Result rc = fgRc;
+        while (R_SUCCEEDED(rc) && !g_systemHasForeground) {
+            const auto elapsed = armTicksToNs(armGetSystemTick() - start);
+            if (elapsed >= timeout) {
+                rc = KERNELRESULT(TimedOut);
+                break;
+            }
+            Event* messages = appletGetMessageEvent();
+            if (!messages) {
+                rc = MAKERESULT(Module_Libnx, LibnxError_NotInitialized);
+                break;
+            }
+            rc = eventWait(messages, timeout - elapsed);
+            if (R_SUCCEEDED(rc)) handleAppletMessages();
+            if (g_sleepInProgress || consumeForegroundAppletHomeRequest())
+                rc = MAKERESULT(Module_Libnx, LibnxError_LibAppletBadExit);
+        }
+        reportStage("foreground confirmed", rc);
+        if (R_FAILED(rc)) {
+            g_foregroundAppletActive = false;
+            return rc;
+        }
+    }
     daemon::LibraryAppletInput input{inData, inDataSize};
     const daemon::LibraryAppletRequest request{
         .id = id,
@@ -1579,6 +1712,8 @@ static Result launchLibraryApplet(AppletId id, const char* name,
         .playStartupSound = true,
         .inputs = inData && inDataSize ? &input : nullptr,
         .inputCount = inData && inDataSize ? 1U : 0U,
+        .launchTimeoutNs = reportStage && daemon::app::isRunning() ? 3000000000ULL : 250000000ULL,
+        .reportStage = reportStage,
     };
     const Result rc = daemon::runLibraryApplet(
         request, pumpForegroundAppletMessages,
@@ -1795,30 +1930,23 @@ static bool handleMenuCommand() {
     auto msg = reader.systemMessage();
     const uint64_t requestId = reader.requestId();
     switchu::FileLog::log("[smi] command=%u", (u32)msg);
+#if HOMENX_DIAGNOSTIC_LEVEL >= 3
+    char command[48];
+    std::snprintf(command, sizeof(command), "Command received opcode=%u", static_cast<unsigned>(msg));
+    diag::log(diag::Level::Debug, "SMI", command);
+#endif
 
     Result result = 0;
 
     switch (msg) {
+    case smi::SystemMessage::StartMedia:
+        startMusicModule("asked");
+        daemon::media::start();
+        break;
     case smi::SystemMessage::LaunchApplication: {
         auto args = reader.pop<smi::LaunchAppArgs>();
-        // HomeNX: start the game now, while the menu is still closing, instead of
-        // after it has fully shut down. It loads in the background and only gets
-        // the screen once the menu is gone, so it can't fight the menu applet for
-        // the foreground (which is what froze games' own pop-ups upstream).
-        if (daemon::menu_la::hasHolder() && !g_foregroundAppletActive && g_actionQueue.empty()
-            && !daemon::app::isRunning()) {
-            AccountUid uid{};
-            std::memcpy(&uid, args.user_uid, sizeof(uid));
-            result = daemon::app::launch(args.title_id, uid, false);
-            if (R_SUCCEEDED(result)) {
-                g_launchForegroundPending = true;
-                recordOperationResult(requestId, msg, result, args.title_id);
-                switchu::FileLog::log("[smi] launch 0x%016lX started early; foreground when the menu exits",
-                                      args.title_id);
-                break;
-            }
-            switchu::FileLog::log("[smi] early launch 0x%016lX FAIL 0x%X; queueing", args.title_id, result);
-        }
+        // Follow the regular action path so AM starts the title after HOME
+        // has released its applet holder and finished tearing down.
         daemon::SystemAction action{};
         action.type = daemon::SystemActionType::LaunchApplication;
         action.requestId = requestId;
@@ -1858,15 +1986,25 @@ static bool handleMenuCommand() {
         }
         break;
 
+    case smi::SystemMessage::RestartMenuForDisplay: {
+        daemon::SystemAction action{};
+        action.type = daemon::SystemActionType::RestartMenuForDisplay;
+        g_actionQueue.enqueue(action);
+        break;
+    }
+
     case smi::SystemMessage::LaunchAlbum:
+    case smi::SystemMessage::LaunchHomebrewApplet:
         {
             daemon::SystemAction action{};
-            action.type = daemon::SystemActionType::OpenAlbum;
+            action.type = msg == smi::SystemMessage::LaunchAlbum
+                ? daemon::SystemActionType::OpenAlbum : daemon::SystemActionType::LaunchHomebrewApplet;
             action.requestId = requestId;
             result = g_actionQueue.enqueue(action);
             recordOperationResult(requestId, msg, result);
         }
-        switchu::FileLog::log("[smi] queued album launch (actions=%zu)", g_actionQueue.size());
+        switchu::FileLog::log("[smi] queued applet launch msg=%u (actions=%zu)",
+                              static_cast<unsigned>(msg), g_actionQueue.size());
         break;
 
     case smi::SystemMessage::LaunchMiiEditor:
@@ -2035,12 +2173,17 @@ static bool handleMenuCommand() {
     }
 
     case smi::SystemMessage::LockFramePresented:
-        if (g_wakeCoverDeadline) revealWakeDisplay();
         break;
 
     case smi::SystemMessage::MenuReady:
         switchu::FileLog::log("[smi] menu ready");
         g_lastOperationFailure = {};
+        if (g_bootCatalogDeferred) {
+            g_bootCatalogDeferred = false;
+            g_initialEventSkipped = true;
+            armCatalogHold(kCatalogHoldAfterMenuLaunchNs);
+            g_appCatalogRefreshPending.store(true);
+        }
         g_batteryRefreshPending.store(true);
         // The menu is up: the catch-up view polls behind a game's record event
         // are pure ns traffic over its first seconds (the menu reads the view
@@ -2063,13 +2206,359 @@ static bool handleMenuCommand() {
 }
 
 static Result relaunchMenuAfterApplet(const char* appletName) {
+    if (g_pendingHomeMenuLaunch)
+        return 0; // The main loop restores HOME after draining ownership messages.
     const auto status = buildSystemStatus();
-    const Result rc = daemon::menu_la::launch(smi::MenuStartMode::AppletReturn, status);
+    diag::begin("SMI", "Applet return BEGIN");
+    const Result rc = diag::end("SMI", "Applet return END", daemon::menu_la::launch(smi::MenuStartMode::AppletReturn, status));
+    diag::stage.store("daemon main loop");
     switchu::FileLog::log(
         "[action] %s menu restore rc=0x%X module=%u desc=%u running=%d suspended=0x%016lX",
         appletName, rc, R_MODULE(rc), R_DESCRIPTION(rc), status.app_running ? 1 : 0,
         status.suspended_app_id);
     return rc;
+}
+
+// A suspended game prevents the idle loop from automatically reopening HOME.
+static void restoreHomeAfterHomebrew() {
+    g_pendingHomeMenuLaunch = true;
+    g_pendingHomeMenuMode = smi::MenuStartMode::AppletReturn;
+    g_pendingHomeMenuSource = "homebrew-return";
+    g_pendingHomeMenuStartedAt = armGetSystemTick();
+    if (g_systemHasForeground) launchPendingHomeMenu();
+    else appletRequestToGetForeground();
+}
+
+static void logHomebrewHandoff(const char* stage, Result rc) {
+    namespace life = daemon::lifecycle;
+    auto& lifecycle = life::manager();
+    if (std::strcmp(stage, "applet start") == 0 && R_SUCCEEDED(rc))
+        lifecycle.record(life::Event::AppletStarted, armGetSystemTick(),
+                         life::Component::Applet, life::State::Active);
+    if (std::strcmp(stage, "menu released") == 0) {
+        life::Record records[life::Manager::Capacity];
+        const auto count = lifecycle.copyHistory(records, life::Manager::Capacity);
+        if (FILE* history = std::fopen("sdmc:/config/CardsNX/lifecycle-launch.log", "w")) {
+            for (std::size_t i = 0; i < count; ++i) {
+                const auto& entry = records[i];
+                std::fprintf(history, "%llu event=%u component=%u state=%u rc=0x%X\n",
+                    static_cast<unsigned long long>(entry.tick), unsigned(entry.event),
+                    unsigned(entry.component), unsigned(entry.state), entry.detail);
+            }
+            std::fclose(history);
+        }
+        commitSdCard("homebrew applet handoff");
+    }
+    if (FILE* file = std::fopen("sdmc:/config/CardsNX/homebrew-applet.log", "a")) {
+        std::fprintf(file, "%llu %s game=%016llX foreground=%d rc=0x%X\n",
+            (unsigned long long)armGetSystemTick(), stage,
+            (unsigned long long)daemon::app::suspendedTitleId(), g_systemHasForeground, rc);
+        std::fclose(file);
+    }
+}
+
+// Accessed on the daemon main thread. Each holder owns the modules it stopped.
+struct LaunchResourceProfile {
+    const char* name;
+    const char* policyPath;
+    u32 group;
+    const char* suspendPath = nullptr;
+    u64 launchingId = 0;
+    u64 stopped[128]{};
+    size_t count = 0;
+    bool dmnt = false, shell = false;
+    bool suspendPolicyActive = false;
+    static constexpr Result absent = MAKERESULT(15, 1);
+
+    void log(const char* stage, Result rc) {
+        if (group == 2 && std::strcmp(name, "applet") == 0)
+            logHomebrewHandoff(stage, rc);
+        else {
+            char line[140];
+            std::snprintf(line, sizeof(line), "%s %s", name, stage);
+            diag::log(R_FAILED(rc) ? diag::Level::Warn : diag::Level::Info,
+                      "RESOURCE", line, rc);
+        }
+    }
+
+    void report(u64 id, const char* action, Result rc) {
+        char stage[80];
+        std::snprintf(stage, sizeof(stage), "%016llX %s", (unsigned long long)id, action);
+        log(stage, rc);
+    }
+
+    struct Usage { u64 used, limit; };
+    u64 initialUsed = 0;
+    bool haveBaseline = false;
+    u64 lastMemoryFree = 0, lastMemoryRequired = 0;
+    bool memoryShort = false;
+
+    Result query(LimitableResource resource, Usage& out) {
+        struct { u32 group, resource; } in{group, static_cast<u32>(resource)};
+        return serviceDispatchInOut(pmdmntGetServiceSession(), 65001, in, out);
+    }
+
+    Result check(u64 required) {
+        memoryShort = false;
+        for (auto resource : {LimitableResource_Memory, LimitableResource_Threads}) {
+            Usage out{};
+            Result rc = query(resource, out);
+            if (R_FAILED(rc)) return rc;
+            if (resource == LimitableResource_Memory) {
+                initialUsed = out.used;
+                haveBaseline = true;
+            }
+            const u64 free = out.limit - std::min(out.limit, out.used);
+            const u64 needed = resource == LimitableResource_Memory ? required : 1;
+            if (resource == LimitableResource_Memory) {
+                lastMemoryFree = free;
+                lastMemoryRequired = needed;
+                memoryShort = free < needed;
+            }
+            char stage[120];
+            std::snprintf(stage, sizeof(stage), "%s free=%llu minimum=%llu",
+                resource == LimitableResource_Memory ? "bytes" : "threads",
+                (unsigned long long)free, (unsigned long long)needed);
+            log(stage, 0);
+            if (free < needed) return KERNELRESULT(OutOfResource);
+        }
+        return 0;
+    }
+
+    Result prepare(u64 required) {
+        suspendPolicyActive = false;
+        std::ifstream policy(policyPath);
+        u64 reserveMiB = 0;
+        if (policy.is_open() && (!(policy >> reserveMiB) || reserveMiB > UINT32_MAX))
+            return MAKERESULT(Module_Libnx, LibnxError_BadInput);
+        required += reserveMiB << 20;
+        u64 suspendIds[128]{};
+        size_t suspendCount = 0;
+        std::ifstream suspend;
+        if (suspendPath) suspend.open(suspendPath);
+        std::string token;
+        while (suspend >> std::setw(17) >> token) {
+            if (token.size() != 16 || token.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos) {
+                suspendPolicyActive = suspend.is_open();
+                return MAKERESULT(Module_Libnx, LibnxError_BadInput);
+            }
+            if (suspendCount < std::size(suspendIds))
+                suspendIds[suspendCount++] = std::strtoull(token.c_str(), nullptr, 16);
+        }
+        suspendPolicyActive = suspend.is_open() && suspendCount != 0;
+        Result rc = pmdmntInitialize();
+        if (R_FAILED(rc)) return (policy.is_open() || suspendPolicyActive) ? rc : 0;
+        dmnt = true;
+        rc = check(required);
+        if (rc != KERNELRESULT(OutOfResource) && !suspendPolicyActive) {
+            // Older service versions may lack AtmosphereGetCurrentLimitInfo.
+            if (R_FAILED(rc)) log("resource query unavailable", rc);
+            return policy.is_open() ? rc : 0;
+        }
+        const u64 start = armGetSystemTick();
+        // A HOME transition is only this slow when measured memory is short.
+        // Give several small sysmodules time to exit instead of abandoning
+        // preparation after the first one or two slow process terminations.
+        constexpr u64 budgetNs = 8'000'000'000ULL;
+        auto stopModule = [&](u64 id, bool force, bool autoManaged = false) -> Result {
+            if (armTicksToNs(armGetSystemTick() - start) >= budgetNs)
+                return KERNELRESULT(TimedOut);
+            char path[100];
+            std::snprintf(path, sizeof(path), "sdmc:/atmosphere/contents/%016llx/toolbox.json",
+                          (unsigned long long)id);
+            std::error_code ec;
+            if (id == launchingId || id == smi::kMenuTakeoverProgramId || id == daemon::app::suspendedTitleId() ||
+                (id >= 0x0100000000000000ULL && id <= 0x0100000000001FFFULL) ||
+                (!autoManaged && !std::filesystem::is_regular_file(path, ec))) {
+                if (force) return MAKERESULT(Module_Libnx, LibnxError_NotFound);
+                return 0;
+            }
+            if (count == sizeof(stopped) / sizeof(stopped[0])) return KERNELRESULT(OutOfResource);
+            if (!shell) {
+                Result openRc = pmshellInitialize();
+                if (R_FAILED(openRc)) return openRc;
+                shell = true;
+            }
+            u64 pid = 0;
+            Result stopRc = pmdmntGetProcessId(&pid, id);
+            if (stopRc == absent) return 0;
+            if (R_FAILED(stopRc)) return stopRc;
+            stopRc = pmshellTerminateProcess(pid);
+            report(id, "stop requested", stopRc);
+            if (R_FAILED(stopRc)) return stopRc;
+            stopped[count++] = id;
+            for (unsigned attempt = 0; attempt < 50; ++attempt) {
+                stopRc = pmdmntGetProcessId(&pid, id);
+                if (stopRc == absent) break;
+                if (R_FAILED(stopRc)) return stopRc;
+                if (armTicksToNs(armGetSystemTick() - start) >= budgetNs)
+                    return KERNELRESULT(TimedOut);
+                svcSleepThread(20000000);
+            }
+            if (stopRc != absent) return KERNELRESULT(TimedOut);
+            report(id, "exited", 0);
+            return 0;
+        };
+        for (size_t i = 0; i < suspendCount; ++i) {
+            rc = stopModule(suspendIds[i], true);
+            if (R_FAILED(rc)) return rc;
+        }
+        rc = check(required);
+        if (rc != KERNELRESULT(OutOfResource)) return rc;
+        while (policy >> std::setw(17) >> token) {
+            if (token.size() != 16 || token.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos)
+                return MAKERESULT(Module_Libnx, LibnxError_BadInput);
+            const u64 id = std::strtoull(token.c_str(), nullptr, 16);
+            rc = stopModule(id, false);
+            if (R_FAILED(rc)) return rc;
+            rc = check(required);
+            if (rc != KERNELRESULT(OutOfResource)) return rc;
+        }
+
+        // A memory policy may be too small for a user's installed sysmodule
+        // set. On measured HOME-pool shortage, automatically try remaining
+        // third-party Atmosphere modules enabled with boot2.flag. This is a
+        // temporary HOME handoff: stopped processes are restarted when the
+        // HOME holder closes. Core title IDs, games, and HomeNX are excluded.
+        std::vector<u64> automaticCandidates;
+        std::error_code scanError;
+        constexpr const char* contentsPath = "sdmc:/atmosphere/contents";
+        for (std::filesystem::directory_iterator it(contentsPath, scanError), end;
+             !scanError && it != end; it.increment(scanError)) {
+            if (!it->is_directory(scanError)) continue;
+            const auto idText = it->path().filename().string();
+            if (idText.size() != 16 ||
+                idText.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos)
+                continue;
+            const auto id = std::strtoull(idText.c_str(), nullptr, 16);
+            if (id == launchingId || id == smi::kMenuTakeoverProgramId ||
+                id == daemon::app::suspendedTitleId() ||
+                (id >= 0x0100000000000000ULL && id <= 0x0100000000001FFFULL))
+                continue;
+            const auto modulePath = it->path();
+            if (std::filesystem::is_regular_file(modulePath / "flags/boot2.flag", scanError))
+                automaticCandidates.push_back(id);
+            if (scanError) break;
+        }
+        if (scanError) log("optional sysmodule scan failed", MAKERESULT(Module_Libnx, LibnxError_NotFound));
+        std::sort(automaticCandidates.begin(), automaticCandidates.end());
+        automaticCandidates.erase(std::unique(automaticCandidates.begin(), automaticCandidates.end()),
+                                  automaticCandidates.end());
+        for (const u64 id : automaticCandidates) {
+            rc = stopModule(id, false, true);
+            if (R_FAILED(rc)) {
+                report(id, "automatic HOME suspension failed", rc);
+                continue;
+            }
+            rc = check(required);
+            if (rc != KERNELRESULT(OutOfResource)) return rc;
+        }
+        return KERNELRESULT(OutOfResource);
+    }
+
+    void restore() {
+        while (count) {
+            const u64 id = stopped[--count];
+            u64 pid = 0;
+            Result rc = pmdmntGetProcessId(&pid, id);
+            if (rc == absent) {
+                NcmProgramLocation location{id, NcmStorageId_None, {}};
+                rc = pmshellLaunchProgram(0, &location, &pid);
+            }
+            report(id, "restore", rc);
+        }
+        if (shell) pmshellExit();
+        if (dmnt) pmdmntExit();
+        dmnt = shell = haveBaseline = false;
+    }
+};
+
+namespace switchu::daemon::resources {
+static LaunchResourceProfile home{"HOME", "sdmc:/config/CardsNX/home-resources.conf", 2,
+                                  "sdmc:/config/CardsNX/home-suspend.conf"};
+static LaunchResourceProfile application{"application", "sdmc:/config/CardsNX/application-resources.conf", 1};
+static bool homePrepared = false;
+static Result homeResult = 0;
+static bool bootMemoryWarningRecorded = false;
+
+Result prepareHome() {
+    if (!homePrepared) {
+        homePrepared = true;
+        // Smallest supported HOME heap rung, before allowing for code and stacks.
+        homeResult = home.prepare(96ULL << 20);
+        home.log("preparation", homeResult);
+        if (!bootMemoryWarningRecorded) {
+            bootMemoryWarningRecorded = true;
+            constexpr const char *warningPath = "sdmc:/config/CardsNX/home-memory-warning.txt";
+            if (home.memoryShort) {
+                if (FILE *warning = std::fopen(warningPath, "w")) {
+                    std::fprintf(warning, "%llu %llu\n",
+                                 static_cast<unsigned long long>(home.lastMemoryFree),
+                                 static_cast<unsigned long long>(home.lastMemoryRequired));
+                    std::fclose(warning);
+                    // This marker must survive a later HOS freeze so the HOME
+                    // process can explain the measured shortage on next boot.
+                    switchu::commitSdCard("HOME memory warning");
+                }
+            } else {
+                std::remove(warningPath);
+            }
+        }
+    }
+    return homeResult;
+}
+
+bool homeSuspendPolicyActive() { return home.suspendPolicyActive; }
+
+void releaseHome() {
+    home.restore();
+    homePrepared = false;
+}
+
+// Bounded history across launches in this boot. Sample only on actual HOME transitions.
+struct Sample { u64 id, bytes; };
+static Sample history[32]{};
+static size_t nextSample = 0;
+
+void sampleApplication() {
+    if (!application.haveBaseline || !application.dmnt) return;
+    LaunchResourceProfile::Usage usage{};
+    if (R_FAILED(application.query(LimitableResource_Memory, usage)) ||
+        usage.used <= application.initialUsed) return;
+    const u64 bytes = usage.used - application.initialUsed;
+    for (auto& sample : history) {
+        if (sample.id == application.launchingId) {
+            sample.bytes = std::max(sample.bytes, bytes);
+            return;
+        }
+    }
+    history[nextSample] = {application.launchingId, bytes};
+    nextSample = (nextSample + 1) % std::size(history);
+}
+
+Result prepareApplication(u64 programId) {
+    application.launchingId = programId;
+    u64 required = 1;
+    for (const auto& sample : history)
+        if (sample.id == programId) required = std::max(required, sample.bytes);
+    Result rc = application.prepare(required);
+    application.log("preparation", rc);
+    return rc;
+}
+
+void releaseApplication() { application.restore(); }
+}
+
+static u64 requestedNroMemory() {
+    u64 required = 1;
+        if (FILE* file = std::fopen(requestedHomebrewPath().c_str(), "rb")) {
+            NroHeader header{};
+            if (std::fseek(file, sizeof(NroStart), SEEK_SET) == 0 &&
+                std::fread(&header, sizeof(header), 1, file) && header.magic == NROHEADER_MAGIC)
+                required += static_cast<u64>(header.size) + header.bss_size;
+            std::fclose(file);
+        }
+    return required;
 }
 
 static bool handleAction(daemon::SystemAction& action) {
@@ -2082,33 +2571,49 @@ static bool handleAction(daemon::SystemAction& action) {
             // Serve hbloader as the host title's code for this launch; released
             // again when the application exits (releaseHomebrewHost). The next
             // game is tried when one can't start.
+            if (g_homebrewHostTitleId) closeHomebrewApp("replace");
             Result rc = MAKERESULT(Module_Libnx, LibnxError_NotFound);
-            for (const uint64_t host : homebrewHostCandidates(action.titleId)) {
-                rc = daemon::registerExternalContent(host, "/switch/SwitchU/bin/hbl");
+            auto tryHost = [&](uint64_t host) {
+                rc = daemon::registerExternalContent(host, "/switch/CardsNX/bin/hbl");
                 if (R_SUCCEEDED(rc)) {
+                    beginHomebrewPlaySession();
                     g_homebrewHostTitleId = host;
                     g_homebrewLaunchedAt = armGetSystemTick();
                     rc = daemon::app::launch(host, action.uid);
                 }
                 if (R_SUCCEEDED(rc)) {
+                    g_systemHasForeground = false;
+                    startHomebrewPlayClock();
                     action.titleId = host;
-                    break;
+                    return true;
                 }
                 switchu::FileLog::log("[action] homebrew host 0x%016lX FAIL: 0x%X", host, rc);
                 releaseHomebrewHost();
+                return false;
+            };
+            const uint64_t preferred = action.titleId;
+            if (!(preferred && (preferred >> 56) != 0x05 && tryHost(preferred))) {
+                for (const uint64_t host : homebrewHostCandidates(preferred)) {
+                    if (tryHost(host))
+                        break;
+                }
             }
             recordOperationResult(action.requestId, smi::SystemMessage::LaunchHomebrewApp, rc, action.titleId);
             if (R_FAILED(rc)) {
                 switchu::FileLog::log("[action] homebrew app FAIL: 0x%X (no game could be borrowed)", rc);
                 char why[48];
                 std::snprintf(why, sizeof(why), "launch rc=0x%X", rc);
-                fallBackToAlbum(why);
+                fallBackToHomebrewApplet(why);
             }
             return true;
         }
 
         case daemon::SystemActionType::LaunchApplication: {
-            Result rc = daemon::app::launch(action.titleId, action.uid);
+            closeHomebrewApp("replace");
+            diag::begin("APP", "Game launch BEGIN");
+            Result rc = diag::end("APP", "Game launch END", daemon::app::launch(action.titleId, action.uid));
+            diag::stage.store("daemon main loop");
+            if (R_SUCCEEDED(rc)) g_systemHasForeground = false;
             recordOperationResult(action.requestId, smi::SystemMessage::LaunchApplication,
                                   rc, action.titleId);
             if (R_FAILED(rc)) {
@@ -2121,7 +2626,13 @@ static bool handleAction(daemon::SystemAction& action) {
 
         case daemon::SystemActionType::ResumeApplication: {
             switchu::FileLog::log("[action] resume: calling app::resume()");
-            Result rc = daemon::app::resume();
+            diag::begin("APP", "Game resume BEGIN");
+            Result rc = diag::end("APP", "Game resume END", daemon::app::resume());
+            diag::stage.store("daemon main loop");
+            if (R_SUCCEEDED(rc)) {
+                g_systemHasForeground = false;
+                startHomebrewPlayClock();
+            }
             switchu::FileLog::log("[action] resume: app::resume() -> 0x%X", rc);
             recordOperationResult(action.requestId, smi::SystemMessage::ResumeApplication,
                                   rc, daemon::app::suspendedTitleId());
@@ -2133,13 +2644,69 @@ static bool handleAction(daemon::SystemAction& action) {
             return true;
         }
 
+        case daemon::SystemActionType::RestartMenuForDisplay: {
+            // A resolution restart must preserve the lock requirement.
+            const auto mode = lock_screen::enabled() ? smi::MenuStartMode::WakeUp
+                                                     : smi::MenuStartMode::AppletReturn;
+            daemon::menu_la::launch(mode, buildSystemStatus());
+            return true;
+        }
+
+        case daemon::SystemActionType::LaunchHomebrewApplet: {
+            daemon::lifecycle::manager().record(daemon::lifecycle::Event::AppletLaunchRequested,
+                armGetSystemTick(), daemon::lifecycle::Component::Applet,
+                daemon::lifecycle::State::Loading);
+            constexpr uint64_t programId = smi::kMenuTakeoverProgramId;
+            const auto suspendedPath = g_homebrewPlayPath;
+            const bool suspendedLaunch = g_homebrewCountLaunch;
+            logHomebrewHandoff("menu released", 0);
+            // AM's launchable event is authoritative even when the foreground
+            // notification was consumed while the previous menu holder exited.
+            LaunchResourceProfile profile{"applet", "sdmc:/config/CardsNX/applet-resources.conf", 2};
+            Result rc = profile.prepare(requestedNroMemory());
+            logHomebrewHandoff("resource preparation", rc);
+            if (R_SUCCEEDED(rc)) {
+                rc = daemon::registerExternalContent(programId, "/switch/CardsNX/bin/hbl-applet");
+                logHomebrewHandoff("loader registration", rc);
+            }
+            if (R_SUCCEEDED(rc)) {
+                beginHomebrewPlaySession();
+                g_homebrewAppletRunning = true;
+                startHomebrewPlayClock();
+                rc = launchLibraryApplet(AppletId_LibraryAppletPhotoViewer, "Homebrew",
+                                         nullptr, 0, 0, logHomebrewHandoff);
+                logHomebrewHandoff("applet returned", rc);
+                stopHomebrewPlayClock();
+                g_homebrewAppletRunning = false;
+                g_homebrewPlayPath = suspendedPath;
+                g_homebrewCountLaunch = suspendedLaunch;
+                daemon::unregisterExternalContent(programId);
+            }
+            profile.restore();
+            daemon::lifecycle::manager().record(daemon::lifecycle::Event::AppletReturned,
+                armGetSystemTick(), daemon::lifecycle::Component::Applet,
+                daemon::lifecycle::State::Unloaded, rc);
+            recordOperationResult(action.requestId, smi::SystemMessage::LaunchHomebrewApplet, rc);
+            if (!g_pendingHomeMenuLaunch && !g_sleepInProgress) {
+                const Result menuRc = relaunchMenuAfterApplet("Homebrew");
+                logHomebrewHandoff("menu restore", menuRc);
+                if (R_FAILED(menuRc)) restoreHomeAfterHomebrew();
+            }
+            return true;
+        }
+
         case daemon::SystemActionType::OpenAlbum: {
             const u8 albumArg = AlbumLaArg_ShowAllAlbumFilesForHomeMenu;
-            Result rc = launchLibraryApplet(AppletId_LibraryAppletPhotoViewer,
-                                            "Album",
-                                            &albumArg,
-                                            sizeof(albumArg),
-                                            0x10000);
+            // Explicit code source keeps Atmosphère's automatic hbloader
+            // override from replacing the system Album.
+            constexpr uint64_t programId = smi::kMenuTakeoverProgramId;
+            const Result codeRc = daemon::registerSystemAppletCode(programId);
+            if (R_FAILED(codeRc))
+                switchu::FileLog::log("[action] system Album code unavailable rc=0x%X; using normal launch", codeRc);
+            const Result rc = launchLibraryApplet(AppletId_LibraryAppletPhotoViewer,
+                                                  "Album", &albumArg, sizeof(albumArg), 0x10000);
+            if (R_SUCCEEDED(codeRc))
+                daemon::unregisterExternalContent(programId);
             recordOperationResult(action.requestId, smi::SystemMessage::LaunchAlbum, rc);
             if (R_FAILED(rc))
                 switchu::FileLog::log("[action] album FAIL: 0x%X", rc);
@@ -2265,18 +2832,42 @@ static void drainMenuCommands() {
     for (int i = 0; i < 32 && handleMenuCommand(); ++i) {}
 }
 
+// HomeNX: YouTube Music's module, started by HOME itself (no boot2.flag, no reboot, nothing to turn on):
+// a little after start, and again whenever the menu asks for music. Launched as Atmosphère's own
+// sysmodules are (pm with no storage: its exefs.nsp under atmosphere/contents).
+static void startMusicModule(const char* why) {
+    constexpr u64 kMusic = 0x4200000000484D59ULL;
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file("sdmc:/atmosphere/contents/4200000000484D59/exefs.nsp", ec)) return;
+    u64 pid = 0;
+    if (R_FAILED(pmdmntInitialize())) return;
+    const bool running = R_SUCCEEDED(pmdmntGetProcessId(&pid, kMusic));
+    pmdmntExit();
+    if (running || R_FAILED(pmshellInitialize())) return;
+    const NcmProgramLocation location{kMusic, NcmStorageId_None, {}};
+    const Result rc = pmshellLaunchProgram(0, &location, &pid);
+    pmshellExit();
+    switchu::FileLog::log("[music] module started (%s) rc=0x%X", why, rc);
+}
+
 static void mainLoop() {
-    if (g_wakeCovered && g_wakeCoverDeadline && armGetSystemTick() >= g_wakeCoverDeadline)
-        revealWakeDisplay();
     for (int i = 0; i < 16 && handleGeneralChannel(); ++i) {}
     for (int i = 0; i < 16 && handleAppletMessages(); ++i) {}
-    takeLaunchRequests();
+    if (!g_sleepInProgress) takeLaunchRequests();
     drainMenuCommands();
 
     // SPSM terminates the process asynchronously. Do not schedule catalogue,
     // cache or logging work after the power request has begun.
-    if (g_powerSequenceStarted.load())
+    if (g_powerSequenceStarted.load() || g_sleepInProgress)
         return;
+    takeCompanionAsks();
+    countGamePlay();
+    static const u64 bootTick = armGetSystemTick();
+    static bool musicStarted = false;
+    if (!musicStarted && armTicksToNs(armGetSystemTick() - bootTick) > 10'000'000'000ULL) {
+        musicStarted = true;
+        startMusicModule("boot");
+    }
 
     bool didWork = false;
 
@@ -2363,21 +2954,7 @@ static void mainLoop() {
         switchu::FileLog::log("[main] menu exited (reason=%d runtime=%lums)",
             (int)daemon::menu_la::exitReason(),
             static_cast<unsigned long>(runtimeNs / 1'000'000ULL));
-        if (g_launchForegroundPending) {
-            g_launchForegroundPending = false;
-            Result fgRc = daemon::app::resume();
-            // AM can still be taking the screen back from the menu that just
-            // closed; a refusal then used to open HOME instead of the game.
-            for (int i = 0; R_FAILED(fgRc) && i < 6 && daemon::app::isRunning(); ++i) {
-                svcSleepThread(40'000'000ULL);
-                fgRc = daemon::app::resume();
-            }
-            switchu::FileLog::logCommit("[main] early-launched game takes the screen rc=0x%X", fgRc);
-            if (R_FAILED(fgRc))
-                daemon::menu_la::launch(smi::MenuStartMode::MainMenu, buildSystemStatus());
-            g_menuFastExitCount = 0; // a launch, not a crash loop
-            didWork = true;
-        } else if (runtimeNs < 1'000'000'000ULL)
+        if (g_actionQueue.empty() && runtimeNs < 1'000'000'000ULL)
             ++g_menuFastExitCount;
         else
             g_menuFastExitCount = 0;
@@ -2390,25 +2967,6 @@ static void mainLoop() {
         didWork = true;
     }
 
-    // HomeNX: HOME presses are ignored while a handoff is pending; if the
-    // ChangeIntoForeground that finishes it never comes, open HOME anyway.
-    if (g_pendingHomeMenuLaunch && g_pendingHomeMenuStartedAt != 0
-        && armTicksToNs(armGetSystemTick() - g_pendingHomeMenuStartedAt) > 2'000'000'000ULL) {
-        if (g_pendingHomeMenuMode == smi::MenuStartMode::WakeUp) {
-            // Do not create an AllForeground applet until AE confirms ownership.
-            if (g_systemHasForeground) {
-                launchPendingHomeMenu();
-            } else {
-                const Result rc = appletRequestToGetForeground();
-                g_pendingHomeMenuStartedAt = armGetSystemTick();
-                switchu::FileLog::log("[wake-lock] retry foreground request rc=0x%X", rc);
-            }
-        } else {
-            switchu::FileLog::logCommit("[home] no ChangeIntoForeground 2 s after HOME; opening HOME anyway");
-            launchPendingHomeMenu();
-        }
-        didWork = true;
-    }
     if (menuExitExpected()) {
         if (g_menuExitExpectedAt == 0)
             g_menuExitExpectedAt = armGetSystemTick();
@@ -2420,32 +2978,42 @@ static void mainLoop() {
         g_menuExitExpectedAt = 0;
     }
 
-    didWork |= consumeOneAction();
+    const bool consumedAction = consumeOneAction();
+    didWork |= consumedAction;
 
     if (daemon::app::checkFinished()) {
         switchu::FileLog::log("[main] app exited");
-        g_launchForegroundPending = false;
         // Homebrew that dies within seconds never really started (bad host
         // title or loader refused the hbl code): open it over the Album instead.
         const bool homebrewDiedEarly = g_homebrewHostTitleId != 0 &&
             armTicksToNs(armGetSystemTick() - g_homebrewLaunchedAt) < 2'500'000'000ULL;
         releaseHomebrewHost();
-        const bool wakeLockPending = g_pendingHomeMenuLaunch && g_pendingHomeMenuMode == smi::MenuStartMode::WakeUp;
-        if (g_pendingHomeMenuLaunch && !wakeLockPending) {
-            switchu::FileLog::log("[main] clearing pending HOME foreground handoff: app exited");
-            g_pendingHomeMenuLaunch = false;
-            g_pendingHomeMenuMode = smi::MenuStartMode::MainMenu;
-            g_pendingHomeMenuSource = nullptr;
-            g_pendingHomeMenuStartedAt = 0;
-        }
         if (daemon::menu_la::isActive()) {
             pushNotification(smi::MenuMessage::ApplicationExited);
-        } else if (wakeLockPending) {
-            switchu::FileLog::log("[wake-lock] app exited; retaining lock-screen foreground handoff");
+        } else if (g_pendingHomeMenuLaunch) {
+            switchu::FileLog::log("[home] app exited during foreground handoff");
         } else if (homebrewDiedEarly) {
-            fallBackToAlbum("exited early");
+            fallBackToHomebrewApplet("exited early");
         } else {
-            daemon::menu_la::launch(smi::MenuStartMode::MainMenu, buildSystemStatus());
+            openMenuFromHome("app-exit");
+        }
+        didWork = true;
+    }
+
+    // Process queued ownership changes and game exit before starting an
+    // AllForeground applet. An action can add new ownership events while it runs.
+    if (!consumedAction && g_pendingHomeMenuLaunch
+        && !daemon::menu_la::hasHolder() && !g_foregroundAppletActive
+        && armGetSystemTick() >= g_pendingHomeMenuRetryAt) {
+        if (g_systemHasForeground) {
+            launchPendingHomeMenu();
+        } else {
+            const Result rc = appletRequestToGetForeground();
+            g_pendingHomeMenuRetryAt = armGetSystemTick() + armNsToTicks(kHomeMenuRetryNs);
+            switchu::FileLog::log("[%s] HOME foreground request rc=0x%X", g_pendingHomeMenuSource, rc);
+            if (g_homebrewHostTitleId)
+                diag::log(R_FAILED(rc) ? diag::Level::Warn : diag::Level::Info,
+                          "SMI", "Homebrew foreground handoff requested", rc, true);
         }
         didWork = true;
     }
@@ -2476,7 +3044,7 @@ static void mainLoop() {
 }
 
 static bool mainLoopNeedsFastTick() {
-    if (g_powerSequenceStarted.load())
+    if (g_powerSequenceStarted.load() || g_sleepInProgress)
         return false;
     if (shouldDeferViewPolling()) {
         return g_menuRelaunchCooldown > 0 || !g_actionQueue.empty();
@@ -2494,6 +3062,7 @@ static bool mainLoopNeedsFastTick() {
 // here, each with its deadline. Anything not proven to be signalled is covered
 // by the long fallback instead of an infinite wait.
 static u64 mainLoopTimeoutNs() {
+    if (g_sleepInProgress) return 5'000'000'000ULL;
     // Tick-counted work (menu relaunch cooldown, queued actions) keeps the
     // 10 ms tick.
     if (mainLoopNeedsFastTick())
@@ -2514,12 +3083,13 @@ static u64 mainLoopTimeoutNs() {
             timeout = ns;
     };
 
-    // Wake cover: shown again 8 s after wake at the latest.
-    if (g_wakeCovered && g_wakeCoverDeadline)
-        until(g_wakeCoverDeadline);
-    // HOME waiting for ChangeIntoForeground: opened anyway (or retried) after 2 s.
-    if (g_pendingHomeMenuLaunch && g_pendingHomeMenuStartedAt != 0)
-        until(g_pendingHomeMenuStartedAt + armNsToTicks(2'000'000'000ULL));
+    // Wake for a deferred HOME launch or the next handoff retry.
+    if (g_pendingHomeMenuLaunch && !daemon::menu_la::hasHolder() && !g_foregroundAppletActive) {
+        if (g_pendingHomeMenuRetryAt == 0)
+            atMost(1'000'000ULL);
+        else
+            until(g_pendingHomeMenuRetryAt);
+    }
     // A menu that should be closing: closed by the watchdog after 5 s.
     if (g_menuExitExpectedAt != 0)
         until(g_menuExitExpectedAt + armNsToTicks(5'000'000'000ULL));
@@ -2562,7 +3132,7 @@ static u64 mainLoopTimeoutNs() {
 }
 
 static void waitForMainWork() {
-    Waiter waiters[6]{};
+    Waiter waiters[6 + daemon::media::MaxWaiters]{};
     s32 waiterCount = 0;
 
     if (Event* messageEvent = appletGetMessageEvent())
@@ -2579,6 +3149,9 @@ static void waitForMainWork() {
     if (Event* appStateEvent = daemon::app::stateChangedEvent())
         waiters[waiterCount++] = waiterForEvent(appStateEvent);
 
+    const s32 firstMediaWaiter = waiterCount;
+    waiterCount += daemon::media::appendWaiters(waiters + waiterCount);
+
     if (waiterCount == 0) {
         svcSleepThread(1'000'000'000ULL);
         return;
@@ -2589,6 +3162,8 @@ static void waitForMainWork() {
     static Result s_lastWaitFailure = 0;
     static uint32_t s_waitFailureRepeatCount = 0;
     const Result rc = waitObjects(&signalledIndex, waiters, waiterCount, timeout);
+    if (R_SUCCEEDED(rc) && signalledIndex >= firstMediaWaiter)
+        daemon::media::poll();
     if (R_FAILED(rc) && rc != KERNELRESULT(TimedOut)) {
         if (rc == s_lastWaitFailure) {
             ++s_waitFailureRepeatCount;
@@ -2682,6 +3257,7 @@ static void eventManagerThreadFunc(void* arg) {
             continue;
         }
 
+        diag::ScopedProgress eventProgress(diag::eventProgress);
         if (evIdx == recordIdx) {
             eventClear(&recordEvent);
             switchu::FileLog::log("[event] ApplicationRecordUpdateSystemEvent fired");
@@ -2767,11 +3343,13 @@ static void controlCacheThreadFunc(void* arg) {
             continue;
         }
 
+        diag::ScopedProgress cacheProgress(diag::cacheProgress);
         if (titleId == 0 || switchu::control_cache::hasMeta(titleId))
             continue;
 
-        auto* controlData = new NsApplicationControlData();
+        auto* controlData = new (std::nothrow) NsApplicationControlData();
         if (!controlData) {
+            diag::log(diag::Level::Error, "MEM", "Control cache allocation failed");
             switchu::FileLog::log("[control-cache] alloc FAIL title=0x%016lX", titleId);
             svcSleepThread(250'000'000ULL);
             continue;
@@ -2876,8 +3454,49 @@ static void stopControlCacheWorker() {
     switchu::FileLog::log("[control-cache] thread stopped");
 }
 
+// HomeNX: SwitchU's folders are CardsNX's now (from 2026-11-29). sdmc:/config/SwitchU and
+// sdmc:/switch/SwitchU move over once, item by item, never over something already there (HOME's
+// settings.json is home.json now, beside CardsNX's own). Then the old folders go: what's left in
+// them is this boot's logs and the old copies of what the update brought.
+static bool mergeOldFolder(const std::filesystem::path& from, const std::filesystem::path& to, bool config, int depth) { // false: one didn't move
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    fs::create_directories(to, ec);
+    bool ok = true;
+    std::vector<fs::path> items;
+    for (auto it = fs::directory_iterator(from, ec); !ec && it != fs::directory_iterator(); it.increment(ec)) items.push_back(it->path());
+    if (ec) return false; // (couldn't be read: kept as it is)
+    for (const fs::path& item : items) {
+        std::string name = item.filename().string();
+        if (config && depth == 0 && name.rfind("settings.json", 0) == 0) name = "home.json" + name.substr(13); // (and its .bak)
+        const fs::path dest = to / name;
+        if (!fs::exists(dest, ec)) {
+            fs::rename(item, dest, ec);
+            if (ec) ok = false;
+        } else if (fs::is_directory(item, ec) && fs::is_directory(dest, ec)) {
+            ok = depth < 8 && mergeOldFolder(item, dest, config, depth + 1) && ok;
+        }
+    }
+    return ok;
+}
+
+static void moveOldFolders() {
+    std::error_code ec;
+    for (const auto& [from, to] : {std::pair<const char*, const char*>{"sdmc:/config/SwitchU", "sdmc:/config/CardsNX"},
+                                   std::pair<const char*, const char*>{"sdmc:/switch/SwitchU", "sdmc:/switch/CardsNX"}}) {
+        if (!std::filesystem::is_directory(from, ec)) continue;
+        const bool moved = mergeOldFolder(from, to, std::strstr(from, "config") != nullptr, 0);
+        if (moved) std::filesystem::remove_all(from, ec); // (only when nothing failed to move: nothing lost)
+        switchu::FileLog::log("[daemon] moved %s to %s (%s)", from, to, moved && !ec ? "old folder gone" : "old folder kept");
+    }
+}
+
 int main(int argc, char* argv[]) {
     switchu::FileLog::log("[daemon] main() entry");
+    moveOldFolders();
+    auto& lifecycle = daemon::lifecycle::manager();
+    lifecycle.transition(daemon::lifecycle::Component::Daemon,
+        daemon::lifecycle::State::Active, armGetSystemTick());
 
     ueventCreate(&g_mainWakeEvent, true);
     ueventCreate(&g_controlCacheWakeEvent, true);
@@ -2889,34 +3508,60 @@ int main(int argc, char* argv[]) {
     appletLoadAndApplyIdlePolicySettings();
     clearAutoAppletFlag();
 
-    rebuildAppCatalog("boot");
+    g_bootCatalogDeferred = R_FAILED(daemon::resources::prepareHome());
+    diag::begin("BOOT", "Application catalog BEGIN");
+    if (!g_bootCatalogDeferred) rebuildAppCatalog("boot");
+    diag::log(diag::Level::Info, "BOOT", "Application catalog END");
 
-    Result rc = startControlCacheWorker();
+    diag::begin("THREAD", "Control cache worker start BEGIN");
+    Result rc = diag::end("THREAD", "Control cache worker start END", startControlCacheWorker());
     if (R_FAILED(rc))
         switchu::FileLog::log("[daemon] control cache worker failed: 0x%X (non-fatal)", rc);
 
-    rc = startEventManager();
+    diag::begin("THREAD", "Event manager start BEGIN");
+    rc = diag::end("THREAD", "Event manager start END", startEventManager());
     if (R_FAILED(rc))
         switchu::FileLog::log("[daemon] event manager failed: 0x%X (non-fatal)", rc);
 
     switchu::FileLog::log("[daemon] launching menu...");
+    diag::begin("SMI", "Startup HOME launch BEGIN");
     rc = daemon::menu_la::launch(smi::MenuStartMode::StartupBoot, buildSystemStatus());
+    lifecycle.transition(daemon::lifecycle::Component::HomeMenu,
+        R_SUCCEEDED(rc) ? daemon::lifecycle::State::Active : daemon::lifecycle::State::Unloaded,
+        armGetSystemTick(), rc);
+    diag::end("SMI", "Startup HOME launch END", rc);
     if (R_FAILED(rc))
         switchu::FileLog::log("[daemon] menu launch failed: 0x%X", rc);
 
     // Achievements are off for now (2026-11-14): no watcher, so dmnt and the game's memory are
     // never touched. switchu::daemon::achievements_watch::start() brings them back.
 
+    // Discord's "Playing" status during games (nothing until CardsNX's setting is on). Its first
+    // HTTPS request crashed this process on 2026-11-28: this build logs each curl step to
+    // config/CardsNX/presence.log and keeps symbols (switchu-daemon.elf on the beta release).
+    switchu::daemon::presence::start();
+    switchu::daemon::companion::start(); // (the companion web app: nothing until it's paired and on)
+
     while (g_running.load()) {
-        g_bootTimeSynced = switchu::timebudget::syncBootTime(); // until it has worked once
+        if (!g_sleepInProgress) g_bootTimeSynced = switchu::timebudget::syncBootTime();
+        if (g_sleepInProgress) diag::stage.store(nullptr);
+        else {
+            diag::stage.store("daemon main loop");
+            ++diag::serial;
+        }
         mainLoop();
+        diag::stage.store(nullptr); // Intentional event wait.
         waitForMainWork();
     }
 
+    daemon::media::stop();
     switchu::daemon::achievements_watch::stop();
+    switchu::daemon::companion::stop();
+    switchu::daemon::presence::stop();
     stopEventManager();
     stopControlCacheWorker();
     daemon::menu_la::terminate();
+    stopHomebrewPlayClock();
     daemon::app::cleanup();
     if (g_generalChannelEventReady) {
         eventClose(&g_generalChannelEvent);

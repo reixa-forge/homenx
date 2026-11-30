@@ -87,7 +87,7 @@ private:
 // The last READY's size, inflated (2.35 MB with 29 servers): HOME is a new
 // process each time it starts, so it's kept on the SD card. Gateway threads:
 // a retired one (account switch) may still run beside the new one.
-constexpr const char* kReadySizePath = "sdmc:/config/SwitchU/discord_ready_size.txt";
+constexpr const char* kReadySizePath = "sdmc:/config/CardsNX/discord_ready_size.txt";
 std::atomic<size_t> g_readySize{0};
 std::atomic<bool> g_readySizeLoaded{false};
 std::mutex g_readySizeFileMu; // one writer of the .tmp file at a time

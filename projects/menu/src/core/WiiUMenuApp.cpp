@@ -1,3 +1,4 @@
+#include <switchu/recovery.hpp>
 #include "WiiUMenuApp.hpp"
 #include "FontChoice.hpp"
 #include "social/NotificationLog.hpp"
@@ -56,7 +57,7 @@ std::optional<std::uint64_t> queryApplicationPlaytimeSeconds(std::uint64_t title
 }
 #endif
 
-static constexpr const char* kLayoutPath = "sdmc:/config/SwitchU/layout.json";
+static constexpr const char* kLayoutPath = "sdmc:/config/CardsNX/layout.json";
 static constexpr int kMinHomePages = 1;
 static constexpr int kMaxHomePages = switchu::folders::kMaxFolderPages;
 static constexpr const char* kBuiltInSoundPreset = "wiiu";
@@ -187,7 +188,7 @@ std::string installedThemePathFromPackagePreset(const std::string& preset) {
     if (slug.empty())
         return {};
 
-    const std::string installPath = std::string("sdmc:/config/SwitchU/themes/") + slug;
+    const std::string installPath = std::string("sdmc:/config/CardsNX/themes/") + slug;
     return directoryExists(installPath) ? installPath : std::string();
 }
 
@@ -476,7 +477,7 @@ bool WiiUMenuApp::presentInitialFrame(nxui::Renderer& ren) {
 }
 
 namespace {
-constexpr const char* kCustomNamesPath = "sdmc:/config/SwitchU/homenx_names.json";
+constexpr const char* kCustomNamesPath = "sdmc:/config/CardsNX/homenx_names.json";
 }
 
 void WiiUMenuApp::loadCustomNames() {
@@ -498,7 +499,7 @@ void WiiUMenuApp::saveCustomNames() const {
         j[key] = name;
     }
     std::error_code ec;
-    std::filesystem::create_directories("sdmc:/config/SwitchU", ec);
+    std::filesystem::create_directories("sdmc:/config/CardsNX", ec);
     std::ofstream(kCustomNamesPath) << j.dump(2);
 }
 
@@ -506,7 +507,7 @@ namespace {
 // Its own file rather than a settings.json key: AppConfig::save writes the
 // whole settings file from what it knows, so an older menu would forget every
 // hidden icon at its first save. An older menu leaves this file alone.
-constexpr const char* kHiddenAppsPath = "sdmc:/config/SwitchU/homenx_hidden.json";
+constexpr const char* kHiddenAppsPath = "sdmc:/config/CardsNX/homenx_hidden.json";
 }
 
 void WiiUMenuApp::loadHiddenApps() {
@@ -533,7 +534,7 @@ void WiiUMenuApp::saveHiddenApps() const {
         j[key] = name;
     }
     std::error_code ec;
-    std::filesystem::create_directories("sdmc:/config/SwitchU", ec);
+    std::filesystem::create_directories("sdmc:/config/CardsNX", ec);
     // Beside the real file, then swapped in: a half-written list would bring
     // every hidden icon back.
     const std::string staging = std::string(kHiddenAppsPath) + ".part";
@@ -584,7 +585,7 @@ void WiiUMenuApp::confirmCloseSuspendedThen(std::function<void()> go, bool appli
     std::error_code ec;
     const std::uint64_t running = m_launcher.suspendedTitleId();
     if (running != 0 && m_dialog
-        && (applicationMode || !std::filesystem::exists("sdmc:/switch/SwitchU/homebrew_applet_mode", ec))) {
+        && (applicationMode || !std::filesystem::exists("sdmc:/switch/CardsNX/homebrew_applet_mode", ec))) {
         auto& i18n = nxui::I18n::instance();
         std::string title = i18n.tr("game.this_software", "the software that's open");
         for (const AppEntry& app : m_allApps)
@@ -1153,6 +1154,7 @@ bool WiiUMenuApp::onCreate() {
             using Message = switchu::smi::SystemMessage;
             switch (static_cast<Message>(command)) {
                 case Message::LaunchAlbum: return "Album";
+                case Message::LaunchHomebrewApplet: return "Homebrew applet";
                 case Message::LaunchMiiEditor: return "MiiEditor";
                 case Message::LaunchControllers: return "Controllers";
                 case Message::LaunchNetConnect: return "NetConnect";
@@ -1180,7 +1182,7 @@ bool WiiUMenuApp::onCreate() {
         auto& i18n = nxui::I18n::instance();
         m_dialog->show(i18n.tr("cards.fallback_title", "CardsNX didn't start"),
                        i18n.tr("cards.fallback_body",
-                               "CardsNX stopped 3 times while starting, so HomeNX's HOME is shown until the next restart.\nSee /config/SwitchU/menu.log."),
+                               "CardsNX stopped 3 times while starting, so HomeNX's HOME is shown until the next restart.\nSee /config/CardsNX/menu.log."),
                        {{i18n.tr("button.ok", "OK"), {}, true}});
         focusManager().setFocus(m_dialog.get());
     }
@@ -1645,7 +1647,7 @@ void WiiUMenuApp::activateNextendo() {
                         "Install any game, then try again."));
         return;
     }
-    if (!std::filesystem::exists("sdmc:/switch/SwitchU/bin/hbl/main", ec)) {
+    if (!std::filesystem::exists("sdmc:/switch/CardsNX/bin/hbl/main", ec)) {
         explain(i18n.tr("nextendo.no_hbl_title", "Application mode isn't set up"),
                 i18n.tr("nextendo.no_hbl_body",
                         "It needs Atmosphere's hbl.nsp in sdmc:/atmosphere/. Restart the console after "
@@ -1707,7 +1709,7 @@ void WiiUMenuApp::openToggle() {
     openBundledApp("sdmc:/switch/NXToggle/NXToggle.nro", "NXToggle");
 }
 
-// HomeNX's own apps (Toggle, Updater), copied out of switch/SwitchU/bin at start.
+// HomeNX's own apps (Toggle, Updater), copied out of switch/CardsNX/bin at start.
 void WiiUMenuApp::openBundledApp(const std::string& path, const std::string& name) {
     std::error_code ec;
     if (!std::filesystem::exists(path, ec)) {
@@ -1755,7 +1757,7 @@ void WiiUMenuApp::startRebootToHekate() {
         std::error_code ec;
         if (std::filesystem::exists(kCards, ec) && AppletLauncher::canRebootToPayload()
             && !AppletLauncher::hekatePayload().empty()) {
-            std::ofstream("sdmc:/config/SwitchU/cardsnx_reboot_hekate") << "1";
+            std::ofstream("sdmc:/config/CardsNX/cardsnx_reboot_hekate") << "1";
             openBundledApp(kCards, "CardsNX");
             return;
         }
@@ -2204,7 +2206,7 @@ void WiiUMenuApp::saveMenuLayout() {
     std::error_code ec;
     std::filesystem::create_directory("sdmc:/config", ec);
     ec.clear();
-    std::filesystem::create_directory("sdmc:/config/SwitchU", ec);
+    std::filesystem::create_directory("sdmc:/config/CardsNX", ec);
 
     nlohmann::json j;
     j["version"] = 1;
@@ -3862,7 +3864,7 @@ void WiiUMenuApp::showWidgetAssetMenu(int targetSlot, const nxui::Rect& anchor,
         m_dialogReturnFocus = returnFocus;
         m_dialog->show(i18n.tr("widget.no_assets_title", "No widget images"),
             i18n.tr("widget.no_assets_desc",
-                "Add PNG, JPG, WebP or GIF files to sdmc:/config/SwitchU/widgets/assets/ or to the active theme's widgets folder."),
+                "Add PNG, JPG, WebP or GIF files to sdmc:/config/CardsNX/widgets/assets/ or to the active theme's widgets folder."),
             {{i18n.tr("button.ok", "OK"), {}, true}});
         focusManager().setFocus(m_dialog.get());
         return;
@@ -4446,7 +4448,7 @@ void WiiUMenuApp::resumeSuspendedApplication(std::uint64_t titleId,
                 static_cast<std::int64_t>(std::time(nullptr)));
             m_widgetStore.save(false);
             waitLeaveFrameWrite();
-            m_launcher.resumeApplication();
+            if (!m_launcher.resumeApplication()) m_launchAnim->stop();
         });
     }, titleId);
 }
@@ -4550,7 +4552,7 @@ void WiiUMenuApp::activateApplication(GlossyIcon* source, AppEntry* entry,
         // selector, so do not blindly inject a configured local default UID.
         // Settings > HomeNX > Ask who's playing: the users each time (not the saved one).
         std::error_code askEc;
-        const bool ask = std::filesystem::exists("sdmc:/config/SwitchU/ask_user", askEc);
+        const bool ask = std::filesystem::exists("sdmc:/config/CardsNX/ask_user", askEc);
         if (m_config.defaultProfileEnabled && entry->startupUserAccount != 2 && !ask) {
             AccountUid defaultUid{};
             if (hexToAccountUid(m_config.defaultProfileUid, defaultUid)) {
@@ -5998,7 +6000,7 @@ void WiiUMenuApp::onUpdate(float dt) {
     // Discord, the banners and the weather wait for the wake as well (they
     // used to run on every sleeping tick).
     std::uint64_t workStart = armGetSystemTick();
-    m_discord.update(); // HomeNX Discord panel and HOME's alerts
+    if (!switchu::recovery::enabled()) m_discord.update(); // HomeNX Discord panel and HOME's alerts
     noteWork(WorkDiscord, workStart);
     workStart = armGetSystemTick();
     updateHomeBanners(dt);
@@ -6094,8 +6096,9 @@ void WiiUMenuApp::handleLockScreenAutoSleep() {
 
 // Settings > HomeNX > Lock screen (a flag file: HOME's Settings and its start read it).
 bool WiiUMenuApp::lockScreenOn() {
+    if (switchu::recovery::enabled()) return false;
     std::error_code ec;
-    return std::filesystem::exists("sdmc:/config/SwitchU/lock_screen", ec);
+    return std::filesystem::exists("sdmc:/config/CardsNX/lock_screen", ec);
 }
 
 void WiiUMenuApp::onUpdateAwake(float dt) {

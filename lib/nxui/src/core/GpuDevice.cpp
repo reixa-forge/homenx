@@ -26,9 +26,16 @@ static void dkDebugCallback(void* userData, const char* context, DkResult result
 bool GpuDevice::initialize() {
     m_fbW = s_fbW;
     m_fbH = s_fbH;
-    // A bigger picture than the 1280x720 the window starts with (1080p on a TV).
-    if (m_fbW != FB_WIDTH || m_fbH != FB_HEIGHT)
-        nwindowSetDimensions(window(), static_cast<u32>(m_fbW), static_cast<u32>(m_fbH));
+    // The framebuffers' size and crop on the window the swapchain presents to
+    // (1080p on a TV). CardsNX sets both on every start; a failure is logged
+    // but not fatal here (HOME's own window from DisplayRemount worked without).
+    {
+        NWindow* win = window();
+        const Result dims = nwindowSetDimensions(win, static_cast<u32>(m_fbW), static_cast<u32>(m_fbH));
+        if (R_FAILED(dims)) logGpu("[GpuDevice] window dimensions failed rc=0x%X", dims);
+        const Result crop = nwindowSetCrop(win, 0, 0, m_fbW, m_fbH);
+        if (R_FAILED(crop)) logGpu("[GpuDevice] window crop failed rc=0x%X", crop);
+    }
     m_dev   = dk::DeviceMaker{}.setCbDebug(dkDebugCallback).create();
     m_queue = dk::QueueMaker{m_dev}.setFlags(DkQueueFlags_Graphics).create();
 

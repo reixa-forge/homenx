@@ -19,7 +19,7 @@
 namespace switchu::tls {
 
 // HOME's copy (the frontend installs CardsNX's files there).
-inline constexpr const char* kHomeCerts = "sdmc:/switch/SwitchU/cards/certs/";
+inline constexpr const char* kHomeCerts = "sdmc:/switch/CardsNX/cards/certs/";
 inline constexpr const char* kRootFiles[] = {"gts-root-r4.pem",  "gts-root-r1.pem", "isrg-root-x1.pem",
                                              "isrg-root-x2.pem", "gts-root-r3.pem", "globalsign-root-r3.pem"};
 

@@ -29,6 +29,18 @@ jobs:
           submodules: recursive
           fetch-depth: 80 # (CardsNX's update log)
 
+      # Faster builds: xmake's compile cache kept between runs, so only changed files compile again.
+      # The build number lives in one generated header (not a define on every file) so it doesn't spoil it.
+      - name: Compile cache
+        uses: actions/cache@v4
+        with:
+          path: build/.build_cache
+          key: buildcache-${{ github.job }}-${{ github.run_id }}
+          restore-keys: buildcache-${{ github.job }}-
+
+      - name: Build number
+        run: printf '#pragma once\n#define HOMENX_BUILD "build %s"\n' "$HOMENX_BUILD" > projects/common/include/switchu/build_number.hpp
+
       - name: Install system dependencies
         run: |
           apt-get update
@@ -44,6 +56,9 @@ jobs:
 
       - name: Update xmake repository
         run: xmake repo -u --root
+
+      - name: ffmpeg for CardsNX's video player
+        run: dkp-pacman -S --noconfirm --needed switch-ffmpeg || true
 
       - name: Bundle Sphaira (GPL-3, ITotalJustice/sphaira)
         run: |
@@ -120,6 +135,18 @@ jobs:
           submodules: recursive
           fetch-depth: 80 # (CardsNX's update log)
 
+      # Faster builds: xmake's compile cache kept between runs, so only changed files compile again.
+      # The build number lives in one generated header (not a define on every file) so it doesn't spoil it.
+      - name: Compile cache
+        uses: actions/cache@v4
+        with:
+          path: build/.build_cache
+          key: buildcache-${{ github.job }}-${{ github.run_id }}
+          restore-keys: buildcache-${{ github.job }}-
+
+      - name: Build number
+        run: printf '#pragma once\n#define HOMENX_BUILD "build %s"\n' "$HOMENX_BUILD" > projects/common/include/switchu/build_number.hpp
+
       - name: Install system dependencies
         run: |
           apt-get update
@@ -146,6 +173,9 @@ jobs:
 
       - name: Update xmake repository
         run: xmake repo -u --root
+
+      - name: ffmpeg for CardsNX's video player
+        run: dkp-pacman -S --noconfirm --needed switch-ffmpeg || true
 
       - name: Bundle Sphaira (GPL-3, ITotalJustice/sphaira)
         run: |
@@ -176,34 +206,50 @@ jobs:
       - name: Package install layout
         run: |
           xmake install -o dist/frontend --root
+          test -s dist/frontend/switch/CardsNX/bin/LICENSE.switube
+          test ! -e dist/frontend/atmosphere/contents/4200000000484D58
+          test -s dist/frontend/switch/.overlays/homenx-music.ovl
+          test ! -e dist/frontend/atmosphere/contents/4200000000484D59/flags/boot2.flag
+          test -s dist/frontend/atmosphere/contents/4200000000484D59/exefs.nsp
+          test -s dist/frontend/switch/homenx-video/homenx-video.nro
           test -d dist/frontend/atmosphere
           test -d dist/frontend/switch
           # The Loader lives in HomeNX's own folder so every updater installs it.
-          mkdir -p dist/frontend/switch/SwitchU/bin
-          cp build/cross/aarch64/release/HomeNX-Loader.nro dist/frontend/switch/SwitchU/bin/homenx-loader.nro
-          cp romfs/bin/sphaira.nro dist/frontend/switch/SwitchU/bin/sphaira.nro
+          mkdir -p dist/frontend/switch/CardsNX/bin
+          cp build/cross/aarch64/release/HomeNX-Loader.nro dist/frontend/switch/CardsNX/bin/homenx-loader.nro
+          cp romfs/bin/sphaira.nro dist/frontend/switch/CardsNX/bin/sphaira.nro
           # (Achievements are off for now, 2026-11-14: their overlay and packs aren't shipped.)
           # NXToggle ships inside HomeNX's folder and the menu copies it into
           # switch/NXToggle/ (a running Toggle can't replace its own .nro).
-          mv dist/frontend/switch/NXToggle/NXToggle.nro dist/frontend/switch/SwitchU/bin/homenx-toggle.nro
+          mv dist/frontend/switch/NXToggle/NXToggle.nro dist/frontend/switch/CardsNX/bin/homenx-toggle.nro
           # The Homebrew Manager too: the menu copies it into switch/Homebrew-Manager/.
-          mv "dist/frontend/switch/Homebrew Manager/Homebrew Manager.nro" dist/frontend/switch/SwitchU/bin/homebrew-manager.nro
+          mv "dist/frontend/switch/Homebrew Manager/Homebrew Manager.nro" dist/frontend/switch/CardsNX/bin/homebrew-manager.nro
           # CardsNX (the card-row HOME screen) too: switch/CardsNX/.
-          mv dist/frontend/switch/CardsNX/CardsNX.nro dist/frontend/switch/SwitchU/bin/cardsnx.nro
-          rm -rf dist/frontend/switch/NXToggle dist/frontend/switch/HomeNX-Loader "dist/frontend/switch/Homebrew Manager" dist/frontend/switch/CardsNX
+          mv dist/frontend/switch/CardsNX/CardsNX.nro dist/frontend/switch/CardsNX/bin/cardsnx.nro
+          # (not switch/CardsNX: it is the main folder now, bin/ and all; its app was moved into bin/ above)
+          rm -rf dist/frontend/switch/NXToggle dist/frontend/switch/HomeNX-Loader "dist/frontend/switch/Homebrew Manager"
           # CardsNX as HOME (NXToggle > Home screen): its fonts, icons, certificate
           # and GameTDB index, where the menu looks for them.
-          mkdir -p dist/frontend/switch/SwitchU/cards
-          cp -r build/cards-romfs/. dist/frontend/switch/SwitchU/cards/
+          mkdir -p dist/frontend/switch/CardsNX/cards
+          cp -r build/cards-romfs/. dist/frontend/switch/CardsNX/cards/
           # HomeNX Toggle reads this to know which frontend build is installed.
-          echo "build $HOMENX_BUILD" > dist/frontend/switch/SwitchU/homenx-build.txt
+          echo "build $HOMENX_BUILD" > dist/frontend/switch/CardsNX/homenx-build.txt
+          # Its version to show (NXToggle: "v2.1"), from VERSION; updates still compare the build number.
+          if [ -s VERSION ]; then echo "v$(tr -d '[:space:]' < VERSION)" > dist/frontend/switch/CardsNX/homenx-version.txt; fi
           mkdir -p out
           # HomeNX-full.zip: everything, for a fresh install. HomeNX-frontend.zip is
           # what the on-console updaters download: the same minus the parts that
           # never change between builds (menu music, eSpeak voices, the pinned
           # Sphaira), 13 MB instead of 50 MB. An existing install keeps those.
+          test -s dist/frontend/switch/CardsNX/bin/menu/main  # (HOME itself: never ship a zip without it)
+          test -s dist/frontend/switch/CardsNX/bin/cardsnx.nro
           cd dist/frontend && zip -r "$GITHUB_WORKSPACE/out/HomeNX-full.zip" atmosphere switch
-          zip -r "$GITHUB_WORKSPACE/out/HomeNX-frontend.zip" atmosphere switch             -x 'switch/SwitchU/sounds/*' 'switch/SwitchU/espeak-ng-data/*' 'switch/SwitchU/bin/sphaira.nro'
+          zip -r "$GITHUB_WORKSPACE/out/HomeNX-frontend.zip" atmosphere switch             -x 'switch/CardsNX/sounds/*' 'switch/CardsNX/espeak-ng-data/*' 'switch/CardsNX/bin/sphaira.nro'
+          # NXToggle from before the folder move (switch/SwitchU) takes only switch/SwitchU/ and gives up
+          # without HOME in it ("not a complete SwitchU installation"): a copy under that name for it.
+          # The new daemon moves switch/SwitchU over to switch/CardsNX at start; newer NXToggle skips it.
+          rm -rf /tmp/legacy && mkdir -p /tmp/legacy/switch && cp -r switch/CardsNX /tmp/legacy/switch/SwitchU
+          (cd /tmp/legacy && zip -r "$GITHUB_WORKSPACE/out/HomeNX-frontend.zip" switch -x 'switch/SwitchU/sounds/*' 'switch/SwitchU/espeak-ng-data/*' 'switch/SwitchU/bin/sphaira.nro')
 
       - uses: actions/upload-artifact@v4
         with:
@@ -232,6 +278,8 @@ jobs:
           if [ -n "$OLD" ]; then gh api -X DELETE "repos/$R/releases/assets/$OLD"; fi
           gh api -X PATCH "repos/$R/releases/assets/$NEXT" -f name=HomeNX-frontend.zip >/dev/null
           gh release upload latest out/HomeNX-full.zip -R "$R" --clobber
+          # The notes start with the version to show (NXToggle reads it: "Update to v2.1").
+          if [ -s VERSION ]; then gh release edit latest -R "$GITHUB_REPOSITORY" --notes "v$(tr -d '[:space:]' < VERSION)"; fi
           # Title last: HomeNX Toggle treats "HomeNX build N" as "zip N is ready".
           gh release edit latest -R "$GITHUB_REPOSITORY" --title "HomeNX build $HOMENX_BUILD"
 
@@ -245,6 +293,9 @@ jobs:
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           gh release view beta -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create beta -R "$GITHUB_REPOSITORY" --prerelease --latest=false --title "HomeNX beta" --notes "Test builds from before a release. They can break: use the latest release unless you are testing. Found a bug? Settings > About > Make a bug report." || true
           gh release upload beta out/HomeNX-full.zip -R "$GITHUB_REPOSITORY" --clobber
+          # The daemon with its symbols, to name the addresses in a crash report.
+          elf=$(find build -type f -name 'switchu-daemon' -o -type f -name 'switchu-daemon.elf' | head -1)
+          if [ -n "$elf" ]; then cp "$elf" out/switchu-daemon.elf && gh release upload beta out/switchu-daemon.elf -R "$GITHUB_REPOSITORY" --clobber || true; fi
           gh release edit beta -R "$GITHUB_REPOSITORY" --prerelease --title "HomeNX beta (build $HOMENX_BUILD, $GITHUB_REF_NAME)"
 
   # Discord: "build N is out" and the update log, once both jobs published the

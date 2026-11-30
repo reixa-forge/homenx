@@ -376,7 +376,7 @@ void QuickSettingsOverlay::ensureMusicControlIcons(nxui::Renderer& ren) {
         return;
     m_musicIconsLoadAttempted = true;
 
-    constexpr const char* kBase = "sdmc:/switch/SwitchU/icons/music/";
+    constexpr const char* kBase = "sdmc:/switch/CardsNX/icons/music/";
     auto load = [&](nxui::Texture& tex, const char* file) {
         tex.loadFromFile(ren.gpu(), ren, std::string(kBase) + file, 128);
     };

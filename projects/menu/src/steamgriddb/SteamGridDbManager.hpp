@@ -97,7 +97,7 @@ public:
     static bool clearArtwork(std::uint64_t titleId, ArtworkKind kind);
     static bool hasIcon(std::uint64_t titleId);
 
-    static constexpr const char* kCacheRoot = "sdmc:/config/SwitchU/steamgriddb";
+    static constexpr const char* kCacheRoot = "sdmc:/config/CardsNX/steamgriddb";
     static std::string heroPath(std::uint64_t titleId);
     static std::string logoPath(std::uint64_t titleId);
     static std::string iconPath(std::uint64_t titleId);

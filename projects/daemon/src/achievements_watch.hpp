@@ -1,7 +1,7 @@
 #pragma once
 // HomeNX achievements while a game is played (switchu/achievements.hpp): this
 // thread counts the time the game is in front, and when a milestone is reached
-// it's kept (config/SwitchU/achievements.txt) and shown over the game through
+// it's kept (config/CardsNX/achievements.txt) and shown over the game through
 // Ultrahand's notifications (config/ultrahand/notifications/*.notify), whatever
 // overlay is loaded. HOME (CardsNX) says what's new too, for consoles without it.
 // A game with a pack (switchu/achievement_packs.hpp) also has its own: its memory
@@ -20,12 +20,21 @@
 #include <ctime>
 #include <filesystem>
 #include <map>
+#include <mutex>
 #include <set>
 #include <string>
 #include <system_error>
 #include <vector>
 
 namespace switchu::daemon::achievements_watch {
+
+// Alerts for the companion app (sent on while the phone is open): achievements, finished downloads.
+inline std::mutex g_alertMu;
+inline std::vector<std::string> g_alerts;
+inline void alertPhone(std::string text) {
+    std::lock_guard lock(g_alertMu);
+    if (g_alerts.size() < 8) g_alerts.push_back(std::move(text));
+}
 
 // Set by the daemon's main loop: the game in front now (0: none, HOME, an applet,
 // or homebrew in a borrowed game), and a count that changes at every launch and
@@ -87,6 +96,7 @@ inline void ensureIcon() {
 }
 
 inline void notify(const std::string& name, const std::string& game) {
+    alertPhone("Achievement earned: " + name + (game.empty() ? std::string() : " (" + game + ")"));
     std::error_code ec;
     std::filesystem::create_directories("sdmc:/config/ultrahand/notifications", ec);
     ensureIcon();
@@ -161,7 +171,7 @@ inline void statusPopup(const char* app, bool battery, const std::string& title,
 inline bool statusPopupsAllowed() {
     std::error_code ec;
     return std::filesystem::exists("sdmc:/switch/.overlays/ovlmenu.ovl", ec)
-        && !std::filesystem::exists("sdmc:/config/SwitchU/no_popups", ec);
+        && !std::filesystem::exists("sdmc:/config/CardsNX/no_popups", ec);
 }
 
 inline void watchStatus(bool inGame, bool allowed) {

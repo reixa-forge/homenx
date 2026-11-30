@@ -6,11 +6,26 @@
 namespace switchu::daemon {
 namespace {
 
+Result waitForLaunchable(uint64_t timeoutNs) {
+    Handle handle = INVALID_HANDLE;
+    Service* controller = appletGetServiceSession_SelfController();
+    serviceAssumeDomain(controller);
+    Result rc = serviceDispatch(controller, 9, // GetLibraryAppletLaunchableEvent
+        .out_handle_attrs = {SfOutHandleAttr_HipcCopy},
+        .out_handles = &handle);
+    if (R_FAILED(rc))
+        return rc;
+    Event event{};
+    eventLoadRemote(&event, handle, false);
+    rc = eventWait(&event, timeoutNs);
+    eventClose(&event);
+    return rc;
+}
+
 class HolderGuard final {
 public:
     AppletHolder holder{};
     bool created = false;
-    bool started = false;
 
     ~HolderGuard() {
         if (created)
@@ -29,6 +44,47 @@ Result exitReasonResult(LibAppletExitReason reason) {
 
 } // namespace
 
+Result createForegroundApplet(AppletHolder* holder, AppletId id, uint64_t timeoutNs) {
+    Result rc = waitForLaunchable(timeoutNs);
+    if (R_FAILED(rc))
+        return rc;
+
+    // libnx's create and start wrappers can wait indefinitely for AM when
+    // the foreground changes. Use the same commands with a bounded wait.
+    *holder = {};
+    holder->mode = LibAppletMode_AllForeground;
+    const struct {
+        u32 id;
+        u32 mode;
+    } in{static_cast<u32>(id), static_cast<u32>(holder->mode)};
+    Service* creator = appletGetServiceSession_LibraryAppletCreator();
+    serviceAssumeDomain(creator);
+    rc = serviceDispatchIn(creator, 0, in,
+        .out_num_objects = 1,
+        .out_objects = &holder->s);
+    if (R_FAILED(rc))
+        return rc;
+
+    Handle handle = INVALID_HANDLE;
+    serviceAssumeDomain(&holder->s);
+    rc = serviceDispatch(&holder->s, 0, // GetAppletStateChangedEvent
+        .out_handle_attrs = {SfOutHandleAttr_HipcCopy},
+        .out_handles = &handle);
+    if (R_SUCCEEDED(rc))
+        eventLoadRemote(&holder->StateChangedEvent, handle, false);
+    else
+        appletHolderClose(holder);
+    return rc;
+}
+
+Result startForegroundApplet(AppletHolder* holder, uint64_t timeoutNs) {
+    Result rc = waitForLaunchable(timeoutNs);
+    if (R_FAILED(rc))
+        return rc;
+    serviceAssumeDomain(&holder->s);
+    return serviceDispatch(&holder->s, 10); // Start
+}
+
 Result runLibraryApplet(const LibraryAppletRequest& request,
                         LibraryAppletPump pump,
                         LibraryAppletExitRequested exitRequested,
@@ -43,8 +99,8 @@ Result runLibraryApplet(const LibraryAppletRequest& request,
                           request.version, request.inputCount);
 
     HolderGuard guard;
-    Result rc = appletCreateLibraryApplet(
-        &guard.holder, request.id, LibAppletMode_AllForeground);
+    Result rc = createForegroundApplet(&guard.holder, request.id, request.launchTimeoutNs);
+    if (request.reportStage) request.reportStage("applet create", rc);
     if (R_FAILED(rc)) {
         switchu::FileLog::log("[applet] %s create FAIL: 0x%X", request.name, rc);
         return rc;
@@ -72,12 +128,12 @@ Result runLibraryApplet(const LibraryAppletRequest& request,
         return rc;
     }
 
-    rc = appletHolderStart(&guard.holder);
+    rc = startForegroundApplet(&guard.holder, request.launchTimeoutNs);
+    if (request.reportStage) request.reportStage("applet start", rc);
     if (R_FAILED(rc)) {
         switchu::FileLog::log("[applet] %s start FAIL: 0x%X", request.name, rc);
         return rc;
     }
-    guard.started = true;
 
     // Sleep until the applet changes state or a message arrives instead of
     // polling every 10 ms for as long as the applet is open. Everything the
@@ -100,7 +156,7 @@ Result runLibraryApplet(const LibraryAppletRequest& request,
             exitWasRequested = true;
             switchu::FileLog::log("[applet] %s HOME exit requested", request.name);
             const Result exitRc = appletHolderRequestExitOrTerminate(
-                &guard.holder, 5'000'000'000ULL);
+                &guard.holder, 500'000'000ULL);
             if (R_FAILED(exitRc)) {
                 switchu::FileLog::log("[applet] %s HOME exit FAIL: 0x%X",
                                       request.name, exitRc);
@@ -128,6 +184,12 @@ Result runLibraryApplet(const LibraryAppletRequest& request,
             wokeOnMessage = true;
     }
 
+    const Result waitRc = eventWait(&guard.holder.StateChangedEvent, 1'000'000'000ULL);
+    if (R_FAILED(waitRc)) {
+        switchu::FileLog::log("[applet] %s exit wait rc=0x%X", request.name, waitRc);
+        appletRequestToGetForeground();
+        return R_FAILED(rc) ? rc : waitRc;
+    }
     appletHolderJoin(&guard.holder);
     const LibAppletExitReason exitReason = appletHolderGetExitReason(&guard.holder);
     if (R_SUCCEEDED(rc))

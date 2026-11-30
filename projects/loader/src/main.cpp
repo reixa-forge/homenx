@@ -12,16 +12,18 @@
 
 namespace {
 
-constexpr const char* kNext = "sdmc:/config/SwitchU/hbl_next.txt";        // one-shot request
-constexpr const char* kSphairaPath = "sdmc:/config/SwitchU/sphaira_path.txt";
+constexpr const char* kNext = "sdmc:/config/CardsNX/hbl_next.txt";        // one-shot request
+constexpr const char* kSphairaPath = "sdmc:/config/CardsNX/sphaira_path.txt";
 constexpr const char* kOriginal = "sdmc:/hbmenu.nro.homenx-original";
 constexpr const char* kHbmenu = "sdmc:/hbmenu.nro";
-constexpr const char* kBundledSphaira = "sdmc:/switch/SwitchU/bin/sphaira.nro"; // ships with HomeNX
+constexpr const char* kBundledSphaira = "sdmc:/switch/CardsNX/bin/sphaira.nro"; // ships with HomeNX
 // Process id we already handed over in. The homebrew loader starts us again
 // whenever the .nro we chose exits, so seeing our own process id here means the
 // user left it: end the process (closes the game it borrowed) instead of opening
 // Sphaira again forever. HomeNX deletes this before every launch.
-constexpr const char* kChained = "sdmc:/config/SwitchU/hbl_chained.txt";
+constexpr const char* kChained = "sdmc:/config/CardsNX/hbl_chained.txt";
+// The .nro running now (the daemon's Discord status shows it, not the game it borrowed).
+constexpr const char* kRunning = "sdmc:/config/CardsNX/hbl_now.txt";
 
 bool exists(const std::string& path) {
     struct stat st;
@@ -45,12 +47,26 @@ std::string processId() {
     return std::to_string(pid);
 }
 
+void logHandoff(const char* stage, Result rc = 0) {
+    if (!exists(kNext) && !exists(kChained)) return;
+    if (FILE* log = std::fopen("sdmc:/config/CardsNX/homebrew-applet.log", "a")) {
+        std::fprintf(log, "loader %s rc=0x%X\n", stage, rc);
+        std::fclose(log);
+    }
+}
+
 bool chain(const std::string& path) {
     if (!exists(path) || path == "sdmc:/hbmenu.nro") return false; // never ourselves
     const std::string args = "\"" + path + "\"";
-    if (R_FAILED(envSetNextLoad(path.c_str(), args.c_str()))) return false;
+    const Result rc = envSetNextLoad(path.c_str(), args.c_str());
+    logHandoff("set next NRO", rc);
+    if (R_FAILED(rc)) return false;
     if (FILE* f = std::fopen(kChained, "w")) {
         std::fputs(processId().c_str(), f);
+        std::fclose(f);
+    }
+    if (FILE* f = std::fopen(kRunning, "w")) {
+        std::fputs(path.c_str(), f);
         std::fclose(f);
     }
     return true;
@@ -91,9 +107,12 @@ extern "C" void __appInit(void) {
         if (R_SUCCEEDED(setsysGetFirmwareVersion(&fw))) hosversionSet(MAKEHOSVERSION(fw.major, fw.minor, fw.micro));
         setsysExit();
     }
-    if (R_FAILED(appletInitialize())) diagAbortWithResult(MAKERESULT(Module_Libnx, LibnxError_InitFail_AM));
     if (R_FAILED(fsInitialize())) diagAbortWithResult(MAKERESULT(Module_Libnx, LibnxError_InitFail_FS));
     fsdevMountSdmc();
+    logHandoff("entered");
+    const Result appletRc = appletInitialize();
+    logHandoff("AM initialized", appletRc);
+    if (R_FAILED(appletRc)) diagAbortWithResult(appletRc);
 }
 
 extern "C" void __appExit(void) {
@@ -106,6 +125,7 @@ extern "C" void __appExit(void) {
 int main(int argc, char** argv) {
     if (readLine(kChained) == processId()) { // the app we started exited: back to HOME
         std::remove(kChained);
+        std::remove(kRunning);
         restoreHbmenu();
         svcExitProcess();
     }
@@ -116,13 +136,17 @@ int main(int argc, char** argv) {
     }
     const std::string next = readLine(kNext);
     if (!next.empty()) {
-        std::remove(kNext);
+        logHandoff("read requested NRO");
         if (next == "hbmenu") { // the user's own homebrew menu, in the game HomeNX borrowed (all the memory)
             if (exists(kOriginal)) {
                 restoreHbmenu();
-                if (R_SUCCEEDED(envSetNextLoad(kHbmenu, "\"sdmc:/hbmenu.nro\""))) return 0;
+                if (R_SUCCEEDED(envSetNextLoad(kHbmenu, "\"sdmc:/hbmenu.nro\""))) { std::remove(kNext); return 0; }
             }
-        } else if (next == "sphaira" ? chainSphaira() : chain(next)) return 0;
+        } else if (next == "sphaira" ? chainSphaira() : chain(next)) {
+            std::remove(kNext);
+            return 0;
+        }
+        std::remove(kNext);
     }
     // A forwarder's app closed: back to HOME, not into Sphaira.
     if (inForwarder()) svcExitProcess();

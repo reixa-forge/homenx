@@ -11,11 +11,11 @@
 namespace cards {
 
 // HOME started CardsNX this many times without it running a moment (see menu/src/main.cpp).
-inline constexpr const char* kCardsStarting = "sdmc:/config/SwitchU/cards_starting";
+inline constexpr const char* kCardsStarting = "sdmc:/config/CardsNX/cards_starting";
 // After a start that crashed, a safe one: no music, nothing online, plain glass, English, no
 // .nro scan, so what breaks on some consoles can't stop HOME. The file keeps the rest of this
 // boot's starts safe too (one crash each time back from a game would be worse).
-inline constexpr const char* kCardsSafe = "sdmc:/config/SwitchU/cards_safe";
+inline constexpr const char* kCardsSafe = "sdmc:/config/CardsNX/cards_safe";
 inline bool g_safeStart = false;
 // config/CardsNX/start.log: how far a start got, written at once (a crash loses what
 // perf.log still has in memory). Only at a console start and after a crash.
@@ -26,7 +26,7 @@ void startLogEnd();
 // Where CardsNX's own files are (fonts/, icons/, certs/, gametdb.tsv): its
 // romfs as an .nro; HomeNX's install as HOME's frontend.
 #ifdef SWITCHU_MENU
-inline constexpr const char* kAssets = "sdmc:/switch/SwitchU/cards/";
+inline constexpr const char* kAssets = "sdmc:/switch/CardsNX/cards/";
 #else
 inline constexpr const char* kAssets = "romfs:/";
 #endif
@@ -72,7 +72,7 @@ inline Game forLookup(Game g) {
 }
 
 // Installed games in the system's order, names and versions from HOME's cache
-// (sdmc:/config/SwitchU/control_cache) or the system, with play time from pdm.
+// (sdmc:/config/CardsNX/control_cache) or the system, with play time from pdm.
 std::vector<Game> listGames();
 enum class GameCardStatus { Checking, Absent, Ready, Error };
 struct GameCardState {
@@ -92,6 +92,14 @@ GameCardMarker gameCardMarker(const Game& game, const GameCardState& state);
 GameCardState readGameCard(std::uint64_t knownTitle = 0, const std::vector<Game>& knownGames = {});
 // The .nro apps in sdmc:/switch (and one folder below), Sphaira, Discord
 // (SwitchCord) and the Homebrew Manager first.
+void loadHomebrewPlaytime(std::vector<Game>& apps);
+// What HOME's daemon counted for software (by title id): seconds, launches and last played, for
+// the ones the console's own log leaves out (NRO forwarders).
+struct LoggedPlay {
+    std::uint64_t seconds = 0, last = 0;
+    std::uint32_t launches = 0;
+};
+std::map<std::uint64_t, LoggedPlay> loggedTitlePlay();
 std::vector<Game> listHomebrew();
 std::vector<std::uint8_t> gameIcon(const Game& game); // JPEG
 // Quick checks (no names or icons read): the .nro files' paths, and how many
@@ -127,7 +135,7 @@ std::string systemIconPath(const std::string& action);
 // Saves `url` to `path` (made through a .part file); false if it didn't arrive.
 bool download(const std::string& url, const std::string& path);
 
-// Pictures, from the SD card cache (sdmc:/config/SwitchU/cards) or downloaded:
+// Pictures, from the SD card cache (sdmc:/config/CardsNX/cards) or downloaded:
 // the card's box art (SteamGridDB 600x900 with a key, else GameTDB's box cover
 // matched by name, else the eShop banner from nlib.cc) and the background
 // (SteamGridDB hero or the banner).
@@ -158,6 +166,7 @@ struct AlbumShot {
 };
 std::vector<AlbumShot> listAlbum();                                          // all of it, newest first
 std::vector<std::uint8_t> albumBytes(const AlbumShot& shot, bool thumbnail); // the whole JPEG, or its thumbnail
+std::string albumVideoFile(const AlbumShot& shot);   // a video to play (console memory: copied out to one cache file on the SD card)
 std::string albumPictureFile(const AlbumShot& shot);                         // a file to use (console memory: copied to the SD card)
 bool deleteAlbumShot(const AlbumShot& shot);
 // The HTTP status SteamGridDB answers this key with (200: it works; 401: refused; 0: no answer).

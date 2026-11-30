@@ -45,7 +45,7 @@ int main(int, char**) {
     // The UI language chosen in HomeNX's Settings > System (for a language the
     // console itself doesn't have, like Turkish).
     {
-        std::ifstream in("sdmc:/config/SwitchU/settings.json");
+        std::ifstream in("sdmc:/config/CardsNX/home.json"); // (HOME's settings: SwitchU's settings.json before the folder move)
         const auto j = nlohmann::json::parse(in, nullptr, false);
         if (j.is_object() && j.contains("uiLanguageOverride") && j["uiLanguageOverride"].is_string()) {
             const std::string tag = j["uiLanguageOverride"].get<std::string>();

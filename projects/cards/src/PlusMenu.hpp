@@ -12,14 +12,16 @@ enum class Entry : std::uint8_t {
     Play, Update, CloseSoftware, Favourite, Rearrange, MoveTo, Appearance, Info, More, Delete,
     Rename, CardPicture, BackgroundPicture, TitlePicture, IconPicture, FullCard, DownloadPictures,
     Details, AboutGame, Note, CopyMusic,
-    SearchGames, PanelButton, Hide
+    SearchGames, PanelButton, Hide,
+    OpenApplet, Achievements // (from CardsNX: a .nro in applet mode; a game's achievements)
 };
 
 enum class Level : std::uint8_t { Top, MoveTo, Appearance, Info, More };
 
 struct Card {
     bool get = false, installed = true, game = false, homebrew = false, hasId = true,
-         hasUpdate = false, canClose = false, showDetails = true, canPanel = false, deletable = false;
+         hasUpdate = false, canClose = false, showDetails = true, canPanel = false, deletable = false,
+         hasPath = false; // a .nro on the SD card (it can open in applet mode)
 };
 
 inline std::optional<Level> opens(Entry e)
@@ -51,10 +53,12 @@ inline std::vector<Entry> entries(Level level, const Card& c)
         break;
     case Level::Info:
         add(c.installed && c.game, Entry::AboutGame);
+        add(c.installed && c.game, Entry::Achievements);
         add(c.hasId && !c.get, Entry::Note);
         add(c.installed && c.game, Entry::CopyMusic);
         break;
     case Level::More:
+        add(c.homebrew && c.hasPath && !c.get, Entry::OpenApplet); // (Top is full: five rows of two)
         add(true, Entry::SearchGames);
         add(c.canPanel, Entry::PanelButton);
         add(c.installed, Entry::Hide);

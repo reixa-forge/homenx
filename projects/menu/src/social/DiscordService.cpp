@@ -33,7 +33,9 @@ namespace {
 
 // {"current": id, "accounts": [{id, username, global_name, avatar, token}],
 //  "signed_out": [ids]} — the same account shape as SwitchCord's accounts.json.
-constexpr const char* kAccountsPath = "sdmc:/config/SwitchU/discord.json";
+constexpr const char* kAccountsPath = "sdmc:/config/CardsNX/discord.json";
+constexpr const char* kAccountsTemp = "sdmc:/config/CardsNX/discord.json.tmp";
+constexpr const char* kAccountsBackup = "sdmc:/config/CardsNX/discord.json.bak";
 constexpr const char* kSwitchCordAccounts = "sdmc:/switch/SwitchCord/accounts.json";
 
 std::string readAll(const char* path) {
@@ -216,7 +218,7 @@ void DiscordService::saveAccounts() const {
     }
     out += "]}\n";
     std::error_code ec;
-    std::filesystem::create_directories("sdmc:/config/SwitchU", ec);
+    std::filesystem::create_directories("sdmc:/config/CardsNX", ec);
     if (!switchu::replaceFileSafely(kAccountsPath, out, [](const char* why) { return switchu::commitSdCard(why); }))
         DebugLog::log("[discord] could not save the accounts safely; the previous copy stays");
 }
@@ -225,7 +227,7 @@ void DiscordService::activate() {
     if (m_stopping) shutdown(); // stopped for a launch that didn't happen: start again
     if (m_started) return;
     m_started = true;
-    Log::Init("sdmc:/config/SwitchU/discord.log");
+    Log::Init("sdmc:/config/CardsNX/discord.log");
     // Sockets, nifm and curl: shared with the Theme Shop (initialised once).
     if (!themeshop::http::initialize()) {
         m_state = State::Failed;
@@ -236,10 +238,10 @@ void DiscordService::activate() {
     Async::Start();
     // The Discord overlay can't look addresses up itself (the console answers
     // "busy" in an overlay): HOME saves the addresses it needs, "host address"
-    // a line, in sdmc:/config/SwitchU/discord_hosts.txt. Looked up again once
+    // a line, in sdmc:/config/CardsNX/discord_hosts.txt. Looked up again once
     // a day, not at every HOME start (7 lookups and a write each time).
     Async::Run(Async::Pool::Api, [] {
-        constexpr const char* kHostsPath = "sdmc:/config/SwitchU/discord_hosts.txt";
+        constexpr const char* kHostsPath = "sdmc:/config/CardsNX/discord_hosts.txt";
         static const char* const kHosts[] = {"discord.com", "gateway.discord.gg", "cdn.discordapp.com",
                                              "media.discordapp.net", "cdn.jsdelivr.net", "media.tenor.com",
                                              "media.giphy.com"};
@@ -1078,7 +1080,7 @@ bool DiscordService::hasSavedAccount() const {
 }
 
 // The Discord overlay can't afford the API's DM and server lists (most of a MB
-// of its 4 MB): HOME keeps them small in sdmc:/config/SwitchU/discord_lists.json
+// of its 4 MB): HOME keeps them small in sdmc:/config/CardsNX/discord_lists.json
 // for the account it's signed in as, written only when they change.
 void DiscordService::saveListsForOverlay() {
     m_listsNextTick = armGetSystemTick() + armNsToTicks(20'000'000'000ULL);
@@ -1122,7 +1124,7 @@ void DiscordService::saveListsForOverlay() {
     }
     out += "]}\n";
     if (out == m_savedLists) return;
-    if (FILE* f = std::fopen("sdmc:/config/SwitchU/discord_lists.json", "w")) {
+    if (FILE* f = std::fopen("sdmc:/config/CardsNX/discord_lists.json", "w")) {
         std::fputs(out.c_str(), f);
         std::fclose(f);
         m_savedLists = std::move(out);

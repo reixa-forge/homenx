@@ -3,6 +3,8 @@
 #include <switchu/smi_helpers.hpp>
 #include <switchu/file_log.hpp>
 #include "ecs.hpp"
+#include "launch_resources.hpp"
+#include "library_applet_runner.hpp"
 #include <switch.h>
 #include <cstdio>
 #include <cstring>
@@ -56,8 +58,7 @@ inline Result create() {
     switchu::FileLog::log("[menu_la] create begin active=%d holderActive=%d",
                           g_active ? 1 : 0,
                           (g_active && appletHolderActive(&g_holder)) ? 1 : 0);
-    Result rc = appletCreateLibraryApplet(&g_holder,
-        kMenuAppletId, LibAppletMode_AllForeground);
+    Result rc = createForegroundApplet(&g_holder, kMenuAppletId);
     if (R_FAILED(rc)) {
         switchu::FileLog::log("[menu_la] CreateLibApplet id=0x%X FAIL: 0x%X",
                               (u32)kMenuAppletId, rc);
@@ -77,6 +78,7 @@ inline Result cleanupHolder() {
         g_holder = {};
         g_holderCreated = false;
     }
+    resources::releaseHome();
     g_active = false;
     g_commandEventInitialized = false;
     g_commandEventAvailable = false;
@@ -111,12 +113,20 @@ inline Result prepare() {
             return unregisterRc;
         g_externalRegistered = false;
     }
+    const Result resourceRc = resources::prepareHome();
+    if (R_FAILED(resourceRc) &&
+        (resources::homeSuspendPolicyActive() || resourceRc == KERNELRESULT(OutOfResource))) {
+        switchu::FileLog::log("[menu_la] HOME resource preflight failed rc=0x%X", resourceRc);
+        resources::releaseHome();
+        return resourceRc;
+    }
     if (kEnableExternalContentLaunch) {
         const uint64_t registerStartedAt = armGetSystemTick();
         Result ecsRc = switchu::daemon::registerExternalContent(
-            switchu::smi::kMenuTakeoverProgramId, "/switch/SwitchU/bin/menu");
+            switchu::smi::kMenuTakeoverProgramId, "/switch/CardsNX/bin/menu");
         if (R_FAILED(ecsRc)) {
             switchu::FileLog::log("[menu_la] external content registration failed rc=0x%X", ecsRc);
+            resources::releaseHome();
             return ecsRc;
         }
         g_externalRegistered = true;
@@ -126,6 +136,7 @@ inline Result prepare() {
                                   / 1'000'000ULL));
     }
     const Result rc = create();
+    if (R_FAILED(rc)) resources::releaseHome();
     switchu::FileLog::log("[menu_la] prepare done rc=0x%X elapsed=%lums",
                           rc,
                           static_cast<unsigned long>(
@@ -163,7 +174,7 @@ inline Result startPrepared(smi::MenuStartMode mode, const smi::SystemStatus& st
     }
 
     switchu::FileLog::log("[menu_la] holder start call");
-    rc = appletHolderStart(&g_holder);
+    rc = startForegroundApplet(&g_holder);
     if (R_FAILED(rc)) {
         switchu::FileLog::log("[menu_la] Start FAIL: 0x%X", rc);
         cleanupHolder();
@@ -193,14 +204,13 @@ inline Result terminateWithin(uint64_t timeoutNs) {
     if (g_active) {
         Result rc = appletHolderRequestExitOrTerminate(&g_holder, timeoutNs);
         switchu::FileLog::log("[menu_la] terminate request rc=0x%X", rc);
-        // The exit reason is only known once the holder is joined (appletHolderJoin
-        // reads it; GetExitReason just returns it). Join only when the applet has
-        // ended -- Join itself waits forever -- and give a terminated one 0.5 s.
-        g_lastExitReason = LibAppletExitReason_Unexpected;
-        if (R_SUCCEEDED(rc) && R_SUCCEEDED(eventWait(&g_holder.StateChangedEvent, 500'000'000ULL))) {
-            appletHolderJoin(&g_holder);
-            g_lastExitReason = appletHolderGetExitReason(&g_holder);
-        }
+        if (R_FAILED(rc))
+            return rc;
+        rc = eventWait(&g_holder.StateChangedEvent, 500'000'000ULL);
+        if (R_FAILED(rc))
+            return rc;
+        appletHolderJoin(&g_holder);
+        g_lastExitReason = appletHolderGetExitReason(&g_holder);
         if (g_startedAtTick != 0)
             g_lastRuntimeNs = armTicksToNs(armGetSystemTick() - g_startedAtTick);
     }

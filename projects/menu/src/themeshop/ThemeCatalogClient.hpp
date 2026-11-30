@@ -34,7 +34,7 @@ public:
 
     static constexpr const char* kDefaultCatalogUrl = "https://raw.githubusercontent.com/PoloNX/SwitchU-Themes/main/index.json";
     // HomeNX's wallpapers (tools/make_wallpapers.py), listed before the community's.
-    static constexpr const char* kHomeNXCatalogUrl = "https://raw.githubusercontent.com/ad3333m/homenx/master/themes.json";
+    static constexpr const char* kHomeNXCatalogUrl = "https://raw.githubusercontent.com/ad3333m/CardsNX/master/themes.json";
 
     explicit ThemeCatalogClient(std::string catalogUrl = kDefaultCatalogUrl);
 

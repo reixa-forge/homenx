@@ -1,7 +1,11 @@
+#include "switchu/build_number.hpp"
 #include "CardsActivity.hpp"
 #include "MoveTargets.hpp"
 #include "MenuMotion.hpp"
 #include "GameCardPresentation.hpp"
+#ifdef HOMENX_NATIVE_YOUTUBE
+#include "NativeYoutube.hpp"
+#endif
 
 #include "social/NotificationLog.hpp"
 
@@ -60,8 +64,22 @@ constexpr float kTopY = 47.f, kCircle = 77.f;
 // Cards are the shape of a Switch case cover without its red band (352x499),
 // so its whole picture fits them exactly.
 constexpr float kCardW = 240.f, kCardH = 340.f, kCardGrowW = 10.f, kCardGrowH = 14.f;
-constexpr float kCardMidY = 309.f, kCardPitch = 250.f, kCardFirstX = 136.f, kCardRadius = 26.f;
-const nxui::Rect kPanel{186.f, 503.f, 907.f, 207.f};
+// (Not constants: Settings > Look > Style > Material 3 lays the row and the panel out its own way.)
+float kCardMidY = 309.f, kCardPitch = 250.f, kCardFirstX = 136.f, kCardRadius = 26.f;
+nxui::Rect kPanel{186.f, 503.f, 907.f, 207.f};
+float kPanelRadius = 35.f;
+void applyLayout(bool m3, bool halo) {
+    kCardMidY = m3 ? 340.f : 309.f;
+    kCardPitch = m3 ? 262.f : 250.f;
+    kCardFirstX = m3 ? 144.f : 136.f;
+    kCardRadius = m3 ? 34.f : 26.f;
+    kPanel = m3 ? (halo ? nxui::Rect{140.f, 530.f, 1000.f, 170.f} : nxui::Rect{131.f, 530.f, 1122.f, 170.f})
+               : nxui::Rect{186.f, 503.f, 907.f, 207.f};
+    kPanelRadius = m3 ? 46.f : 35.f;
+}
+// Material 3's row runs between the rail and the right edge (the cards at its ends narrow).
+constexpr float kM3Left = 131.f, kM3Right = 1253.f;
+constexpr float kM3CardsRight = 1184.f; // (the cards: four whole ones; the next slides in from here)
 // Y's grid: SwitchU's (WiiUMenuApp / IconGrid / GlossyIcon / SelectionCursor
 // with the Default Dark theme). Its grid rect {0, 90, 1280, 540} holds 5 x 3
 // cells of 150, 20 / 16 apart, centred: the origin is (225, 119).
@@ -108,12 +126,12 @@ std::string suGlyph(std::uint32_t cp) { // switch_icons.ttf's button glyphs (L E
     s += static_cast<char>(0x80 | (cp & 0x3F));
     return s;
 }
-constexpr float kPanelRadius = 35.f;
 // The top bar: menu, Discord and sort on the left; the pill (you,
-// the time, battery, free space, Nextendo) ends at kPillRight; then the bell,
+// the time, battery, free space, Nextendo) is centered between sort and the bell;
 // music, power and settings.
-constexpr float kMenuX = 134.f, kDiscordX = 219.f, kSortX = 304.f, kPillRight = 872.f;
+constexpr float kMenuX = 134.f, kDiscordX = 219.f, kSortX = 304.f;
 constexpr float kBellX = 908.f, kMusicX = 976.f, kPowerX = 1061.f, kGearX = 1146.f;
+constexpr float kPillCenterX = (kSortX + kCircle * 0.5f + kBellX - 26.f) * 0.5f;
 // Settings: sections on the left, rows on the right.
 const nxui::Rect kSheet{120.f, 52.f, 1040.f, 616.f};
 constexpr float kSecX = 142.f, kSecW = 236.f, kSecH = 54.f, kSheetTop = 146.f;
@@ -346,9 +364,170 @@ void drawCover(nxui::Renderer& r, const nxui::Texture* tex, const nxui::Rect& ds
     else r.drawTextureSub(tex, src, dst, tint);
 }
 
+// The companion web app (homenx.pages.dev/app): on or off, and the key of its relay room
+// (config/CardsNX/companion.json; HOME's daemon reads it and connects).
+constexpr const char* kCompanionFile = "sdmc:/config/CardsNX/companion.json";
+std::string companionText() {
+    std::ifstream f(kCompanionFile);
+    return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+}
+bool companionOn() { return companionText().find("\"enabled\":true") != std::string::npos; }
+std::string companionKey() {
+    const std::string text = companionText();
+    const size_t at = text.find("\"key\":\"");
+    return at == std::string::npos || text.size() < at + 7 + 32 ? std::string() : text.substr(at + 7, 32);
+}
+std::string setCompanion(bool on) { // (a new key the first time) the key
+    std::string key = companionKey();
+    if (key.size() != 32) {
+        unsigned char bytes[16];
+        randomGet(bytes, sizeof(bytes));
+        key.clear();
+        for (unsigned char b : bytes) {
+            char hex[3];
+            std::snprintf(hex, sizeof(hex), "%02x", b);
+            key += hex;
+        }
+    }
+    std::ofstream(kCompanionFile, std::ios::trunc) << "{\"enabled\":" << (on ? "true" : "false") << ",\"key\":\"" << key << "\"}\n";
+    return key;
+}
+
+// The companion app's changes to the settings: HOME's daemon leaves them in
+// config/CardsNX/companion_set.json. Taken into `s` (and saved), then the file goes; true if there were some.
+bool takePhoneSettings(Settings& s) {
+    constexpr const char* kPhone = "sdmc:/config/CardsNX/companion_set.json";
+    const std::string taking = std::string(kPhone) + ".taking"; // (moved first: a change made meanwhile stays for next time)
+    if (std::rename(kPhone, taking.c_str()) != 0) return false;
+    nlohmann::json j;
+    {
+        std::ifstream in(taking);
+        j = nlohmann::json::parse(in, nullptr, false);
+    }
+    std::remove(taking.c_str());
+    if (!j.is_object()) return false;
+    auto num = [&](const char* k, int& v, int lo, int hi) {
+        if (j.contains(k) && j[k].is_number_integer()) v = std::clamp(j[k].get<int>(), lo, hi);
+    };
+    auto flag = [&](const char* k, bool& v) {
+        if (j.contains(k) && j[k].is_boolean()) v = j[k].get<bool>();
+    };
+    num("style", s.style, 0, 3);
+    num("layout", s.layout, 0, 1);
+    num("accent", s.accent, 0, kAccentCount - 1);
+    num("glass", s.glass, 0, 2);
+    num("launchStyle", s.launchStyle, 0, 5);
+    num("haze", s.haze, 0, 80);
+    num("musicVolume", s.musicVolume, 0, 100);
+    num("soundVolume", s.soundVolume, 0, 100);
+    flag("motion", s.motion);
+    flag("bgMotion", s.bgMotion);
+    flag("clock24", s.clock24);
+    flag("showFree", s.showFree);
+    flag("showTemp", s.showTemp);
+    flag("music", s.music);
+    flag("shuffle", s.shuffle);
+    flag("sounds", s.sounds);
+    flag("notificationCards", s.notificationCards);
+    s.save();
+    return true;
+}
+
 nxui::Rect scaled(const nxui::Rect& r, float s) {
     const float w = r.width * s, h = r.height * s;
     return {r.x + (r.width - w) * 0.5f, r.y + (r.height - h) * 0.5f, w, h};
+}
+
+// Material 3's colours (Settings > Look > Style): hue, saturation, lightness (0..1) and back.
+nxui::Color hsl(float h, float s, float l, float a = 1.f) {
+    h -= std::floor(h);
+    s = clamp01(s);
+    l = clamp01(l);
+    auto f = [&](float n) {
+        const float k = std::fmod(n + h * 12.f, 12.f);
+        return l - s * std::min(l, 1.f - l) * std::max(-1.f, std::min({k - 3.f, 9.f - k, 1.f}));
+    };
+    return nxui::Color(f(0.f), f(8.f), f(4.f), a);
+}
+void toHsl(const nxui::Color& c, float& h, float& s, float& l) {
+    const float hi = std::max({c.r, c.g, c.b}), lo = std::min({c.r, c.g, c.b}), d = hi - lo;
+    l = (hi + lo) * 0.5f;
+    h = s = 0.f;
+    if (d < 1e-4f) return;
+    s = d / (1.f - std::abs(2.f * l - 1.f));
+    if (hi == c.r) h = std::fmod((c.g - c.b) / d + 6.f, 6.f);
+    else if (hi == c.g) h = (c.b - c.r) / d + 2.f;
+    else h = (c.r - c.g) / d + 4.f;
+    h /= 6.f;
+}
+
+// A cover's main colour, Material 3's seed: the hue most of its colourful pixels share (grey,
+// black and white ones left out), averaged. a = 0: there's none (a grey cover).
+nxui::Color seedOf(const std::uint8_t* rgba, int w, int h) {
+    float weight[24] = {}, sum[24][3] = {};
+    int seen = 0;
+    const int count = w * h, step = std::max(1, count / 2048);
+    for (int i = 0; i < count; i += step) {
+        const std::uint8_t* p = rgba + static_cast<size_t>(i) * 4;
+        const nxui::Color c(p[0] / 255.f, p[1] / 255.f, p[2] / 255.f);
+        float hue, sat, light;
+        toHsl(c, hue, sat, light);
+        ++seen;
+        if (sat < 0.25f || light < 0.12f || light > 0.88f) continue;
+        const int bin = std::min(23, static_cast<int>(hue * 24.f));
+        const float k = sat * (1.f - std::abs(light - 0.5f));
+        weight[bin] += k;
+        sum[bin][0] += c.r * k;
+        sum[bin][1] += c.g * k;
+        sum[bin][2] += c.b * k;
+    }
+    int best = 0;
+    float bestAround = 0.f;
+    for (int b = 0; b < 24; ++b) {
+        const float around = weight[b] + 0.5f * (weight[(b + 23) % 24] + weight[(b + 1) % 24]);
+        if (around > bestAround) {
+            bestAround = around;
+            best = b;
+        }
+    }
+    if (seen == 0 || weight[best] < 0.04f * static_cast<float>(seen)) return nxui::Color(0.f, 0.f, 0.f, 0.f);
+    return nxui::Color(sum[best][0] / weight[best], sum[best][1] / weight[best], sum[best][2] / weight[best], 1.f);
+}
+
+// Material 3 Expressive's soft shapes: a circle with `lobes` gentle bumps ("sunny", "cookie").
+void drawBumpy(nxui::Renderer& r, float cx, float cy, float radius, int lobes, float depth, const nxui::Color& c,
+               float turn = 0.f) { // turn: radians, so it can spin slowly
+    constexpr int kSteps = 96;
+    nxui::Vec2 prev{};
+    for (int i = 0; i <= kSteps; ++i) {
+        const float t = 6.28318f * static_cast<float>(i) / kSteps;
+        const float rr = radius * (1.f - depth + depth * std::cos(static_cast<float>(lobes) * (t - turn)));
+        const nxui::Vec2 p{cx + rr * std::sin(t), cy - rr * std::cos(t)};
+        if (i) r.drawTriangle({cx, cy}, prev, p, c);
+        prev = p;
+    }
+}
+
+// One button of a Material 3 connected group: fully round at the group's ends, a little inside.
+void drawSegment(nxui::Renderer& r, const nxui::Rect& b, const nxui::Color& c, bool first, bool last, float inner) {
+    const float outer = b.height * 0.5f;
+    if (first == last) {
+        r.drawRoundedRect(b, c, first ? outer : inner);
+        return;
+    }
+    const float half = std::round(b.x + b.width * 0.5f) - b.x;
+    r.pushClipRect({b.x, b.y, half, b.height});
+    r.drawRoundedRect(b, c, first ? outer : inner);
+    r.popClipRect();
+    r.pushClipRect({b.x + half, b.y, b.width - half, b.height});
+    r.drawRoundedRect(b, c, last ? outer : inner);
+    r.popClipRect();
+}
+
+// The ring around the chosen card: on it, or (Material 3) right outside it.
+void cardRing(nxui::Renderer& r, const nxui::Rect& card, const nxui::Color& c, bool m3) {
+    if (m3) r.drawRoundedRectOutline({card.x - 4.f, card.y - 4.f, card.width + 8.f, card.height + 8.f}, c, kCardRadius + 4.f, 4.f);
+    else r.drawRoundedRectOutline(card, c, kCardRadius, 3.5f);
 }
 
 // A glass card's picture in the square where its icon goes: an icon fills it;
@@ -462,19 +641,19 @@ bool parseUid(const std::string& hex, AccountUidLike& out) {
 }
 
 // Popup sizes: at most kPopupRows rows show (more scroll with the choice).
-constexpr size_t kPopupRows = 9;
-void popupGeometry(size_t rows, nxui::Rect& box, float& rowH) {
-    const float w = 600.f;
-    rows = std::min(rows, kPopupRows);
-    rowH = std::min(56.f, (650.f - 84.f - 44.f) / static_cast<float>(std::max<size_t>(1, rows)));
+constexpr size_t kPopupRows = 9, kMusicPopupRows = 7;
+void popupGeometry(size_t rows, nxui::Rect& box, float& rowH, bool music) {
+    const float w = music ? 800.f : 600.f;
+    rows = std::min(rows, music ? kMusicPopupRows : kPopupRows);
+    rowH = std::min(music ? 72.f : 56.f, (650.f - 84.f - 44.f) / static_cast<float>(std::max<size_t>(1, rows)));
     const float h = 84.f + 44.f + rowH * static_cast<float>(rows); // (44: the buttons' hints at its foot)
     box = {(1280.f - w) * 0.5f, (720.f - h) * 0.5f, w, h};
 }
 
 // The first row shown: the chosen one kept in the middle when they don't all fit.
-size_t popupTop(size_t rows, int chosen) {
-    if (rows <= kPopupRows) return 0;
-    return static_cast<size_t>(std::clamp(chosen - static_cast<int>(kPopupRows / 2), 0, static_cast<int>(rows - kPopupRows)));
+size_t popupTop(size_t rows, int chosen, size_t visibleRows) {
+    if (rows <= visibleRows) return 0;
+    return static_cast<size_t>(std::clamp(chosen - static_cast<int>(visibleRows / 2), 0, static_cast<int>(rows - visibleRows)));
 }
 
 // Quick Settings: the panel on the right and where its parts sit in it.
@@ -507,7 +686,7 @@ std::string clockText(float seconds) {
 }
 
 #ifdef SWITCHU_MENU
-constexpr const char* kNewsReadPath = "sdmc:/config/SwitchU/news_read.txt"; // shared with HomeNX's HOME
+constexpr const char* kNewsReadPath = "sdmc:/config/CardsNX/news_read.txt"; // shared with HomeNX's HOME
 #endif
 
 } // namespace
@@ -613,6 +792,7 @@ bool CardsActivity::onCreate() {
     startStep("firmware " + std::to_string(HOSVER_MAJOR(hosversionGet())) + "." + std::to_string(HOSVER_MINOR(hosversionGet()))
               + "." + std::to_string(HOSVER_MICRO(hosversionGet())));
     m_settings.load();
+    takePhoneSettings(m_settings); // (changed from the companion app while HOME was closed)
     startStep("settings read; language '" + m_settings.language + "'");
     setLanguage(g_safeStart ? std::string("en") : m_settings.language);
     startStep("language table read");
@@ -677,7 +857,9 @@ bool CardsActivity::onCreate() {
         for (const char* name : {"dots", "sort", "friends", "bell", "gear", "thermo", "tag", "play", "copy", "home",
                                  "power", "music", "news", "discord", "arrows", "wifi", "airplane",
                                  "sun", "speaker", "prev", "next", "pause", "repeat", "shuffle", "playlist",
-                                 "moon", "restart", "hekate", "download", "trash", "pad", "nextendo", "bluetooth", "trophy", "star", "search"}) {
+                                 "moon", "restart", "hekate", "download", "trash", "pad", "nextendo", "bluetooth", "trophy",
+                                 "menu", "cube", "store", "playc", "folder", "photo", "check", "history", "az", "trend",
+                                 "order", "sdcard", "gamecard", "gamecard-required", "search", "grid", "star"}) {
             std::ifstream in(std::string(kAssets) + "icons/" + name + ".png", std::ios::binary | std::ios::ate);
             if (!in) continue;
             const auto length = in.tellg();
@@ -712,6 +894,7 @@ bool CardsActivity::onCreate() {
     const bool stale = atBoot || nowSec - m_settings.listsAt > 30 * 60 || nowSec < m_settings.listsAt;
     bool scanned = false;
     if (loadLists(m_pages[kGames], m_pages[kHomebrew])) {
+        loadHomebrewPlaytime(m_pages[kHomebrew]);
         // Old lists: the games are read again (the console's lists, quick: what was played
         // since); the .nro files only when their paths changed, in the first look for new
         // software: reading all of them at start took 22 s and froze HOME. Both once the
@@ -903,6 +1086,32 @@ bool CardsActivity::onCreate() {
                   ticksMs(tEnd - tRest), ticksMs(tEnd - m_perfCreateTick));
     perfLine(line);
     startStep("created");
+#ifdef SWITCHU_MENU
+    if (m_atBoot) {
+        constexpr const char *warningPath = "sdmc:/config/CardsNX/home-memory-warning.txt";
+        std::ifstream warning(warningPath);
+        std::uint64_t freeBytes = 0, requiredBytes = 0;
+        if (warning >> freeBytes >> requiredBytes) {
+            m_bootMemoryWarning = true;
+            MenuItem headroom = info("Measured HOME memory", [freeBytes, requiredBytes]() {
+                return std::to_string(freeBytes >> 20) + " MiB free / " +
+                       std::to_string(requiredBytes >> 20) + " MiB required";
+            });
+            headroom.detail = "HomeNX could not reserve its measured minimum at startup.";
+            MenuItem advice = info("What to do", []() {
+                return std::string("Disable optional Atmosphere sysmodules at boot, then restart.");
+            });
+            advice.detail = "HomeNX measures the HOME resource pool; it cannot attribute memory to individual modules.";
+            MenuItem proceed = action("Continue to HOME", [this, warningPath]() {
+                m_bootMemoryWarning = false;
+                std::remove(warningPath);
+                closePopup();
+            });
+            proceed.stay = true;
+            openMenu("Low HOME memory", {std::move(headroom), std::move(advice), std::move(proceed)});
+        }
+    }
+#endif
     return true;
 }
 
@@ -1002,6 +1211,9 @@ void CardsActivity::onDestroy() {
         std::error_code ec;
         std::filesystem::remove(kCardsStarting, ec); // (it closed as it should)
     }
+    m_switubeCoverCancel = true;
+    if (m_switubeCoverJob.valid()) m_switubeCoverJob.wait();
+    m_switube.stop();
     stopPairing();
     if (m_friendCodeJob.valid()) m_friendCodeJob.wait();
     if (m_keyCheckJob.valid()) m_keyCheckJob.wait();
@@ -1058,7 +1270,7 @@ bool CardsActivity::wantsFullRate() const {
     if (m_time - m_pictureInAt < 0.4f) return true; // cards fade in 0.35 s, thumbnails 0.2 s
     if (!m_notice.title.empty()) return true;       // it slides in, counts down and fades
     if (m_messageFor > 0.f) return true;
-    if (m_musicOpen && (spotifyOn() ? m_sp.playing : m_settings.music && !m_audio.paused()))
+    if (m_musicOpen && (switubeOn() || spotifyOn() ? m_sp.playing : m_settings.music && !m_audio.paused()))
         return true; // the spectrum and the spinning record follow the music
 #ifdef SWITCHU_MENU
     if (m_newsIn < 1.f || m_newsDragging) return true;
@@ -1101,6 +1313,25 @@ const Game* CardsActivity::current() {
 
 void CardsActivity::applyTheme() {
     m_theme = nxui::Theme::dark();
+    if (m3()) { // Material 3 / Soft / Snow: solid surfaces, no glass edge, its colours
+        m_theme.panelBase = m_m3.surfaceC.withAlpha(1.f);
+        m_theme.panelBorder = nxui::Color(0.f, 0.f, 0.f, 0.f);
+        m_theme.panelHighlight = nxui::Color(0.f, 0.f, 0.f, 0.f);
+        m_theme.iconDefault = m_m3.surfaceHigh;
+        m_theme.cursorNormal = m_m3.primary;
+        m_theme.cursorGlow = m_m3.primary.withAlpha(0.12f);
+        m_theme.textPrimary = m_m3.onSurface;
+        m_theme.textSecondary = m_m3.onSurfaceVar;
+        m_theme.panelCornerRadius = 28.f;
+        m_theme.cellCornerRadius = 16.f;
+#ifdef SWITCHU_MENU
+        if (m_social) m_social->setFrosted(false);
+#endif
+        return;
+    }
+#ifdef SWITCHU_MENU
+    if (m_social) m_social->setFrosted(true);
+#endif
     m_theme.panelBase = nxui::Color(0.08f, 0.09f, 0.13f, 0.86f);
     m_theme.panelBorder = nxui::Color(1.f, 1.f, 1.f, 0.16f);
     m_theme.panelHighlight = nxui::Color(1.f, 1.f, 1.f, 0.05f);
@@ -1161,6 +1392,7 @@ const nxui::Texture* CardsActivity::customIcon(const std::string& key) {
 }
 
 nxui::Color CardsActivity::accent(float a) const {
+    if (m3() && m_m3Seed.a > 0.f) return m_m3.primary.withAlpha(a); // Material 3: from the chosen cover
     const int i = std::clamp(m_settings.accent, 0, kAccentCount - 1);
     if (i == kAccentCount - 1) // Custom
         return nxui::Color(static_cast<float>(m_settings.accentR) / 100.f, static_cast<float>(m_settings.accentG) / 100.f,
@@ -1651,6 +1883,8 @@ void CardsActivity::worker(int index) {
                       "[ART] title=%016llX kind=%d source=%.2fms bytes=%zu decode_scale_save=%.2fms result=%zu",
                       static_cast<unsigned long long>(done.id), done.what, ticksMs(readFinished - jobStart),
                       data.size(), ticksMs(armGetSystemTick() - readFinished), done.rgba.capacity());
+        if ((job.what == kCard || job.what == kIcon) && !done.rgba.empty() && done.w > 0 && done.h > 0)
+            done.seed = seedOf(done.rgba.data(), done.w, done.h);
         perfLine(artDiagnostic);
         if (decodeLock.owns_lock()) decodeLock.unlock();
         const float took = ticksMs(armGetSystemTick() - jobStart);
@@ -2043,6 +2277,8 @@ void CardsActivity::takeArt() {
         } else if (d.what == kIcon) {
             it->second.icon = std::move(tex);
             it->second.iconKind = d.kind;
+            if (d.seed.a > 0.f && it->second.seed.a <= 0.f) it->second.seed = d.seed; // (a cover's comes first)
+            it->second.iconAgain = d.again;
             if (d.again) { // asked again in a while, for its title picture
                 // (another picture thread's search: those take seconds, and every
                 // ask meanwhile read, decoded and uploaded the plain icon again)
@@ -2061,13 +2297,14 @@ void CardsActivity::takeArt() {
         } else {
             it->second.card = std::move(tex);
             it->second.kind = d.kind;
+            if (d.seed.a > 0.f) it->second.seed = d.seed;
             it->second.cardIn = m_time;
             // Its very small copy stays under it (drawCards): a cover let go shows
             // that until it's back, never a blank card.
             if (!d.small.empty() && (d.kind == ArtKind::Grid || d.kind == ArtKind::Box) && !m_thumbs.count(d.id)) {
                 auto small = std::make_unique<nxui::Texture>();
                 if (reserveArtwork(65536) == Admit::kYes && small->loadFromPixels(app().gpu(), app().renderer(), d.small.data(), d.sw, d.sh))
-                    m_thumbs[d.id] = {std::move(small), m_time, d.kind};
+                    m_thumbs[d.id] = {std::move(small), m_time, d.kind, seedOf(d.small.data(), d.sw, d.sh)};
             }
             if (!m_perfFirstCard && d.id == selected) {
                 m_perfFirstCard = true;
@@ -2187,17 +2424,18 @@ void CardsActivity::select(int index) {
     m_detailIn = m_settings.motion ? 0.f : 1.f;
     m_sheen = m_settings.motion ? 0.f : 1.f;
     const std::uint64_t id = page[(size_t)index].id;
-    auto it = m_art.find(id);
-    m_art[id].lastAccess = ++m_artAccess;
-    m_art[id].selectedTick = armGetSystemTick();
+    // Insert before obtaining the entry: insertion can rehash the map and
+    // invalidate an iterator saved by find(), including the old end().
+    auto& art = m_art[id];
+    art.lastAccess = ++m_artAccess;
+    art.selectedTick = armGetSystemTick();
     char cacheLine[100];
     std::snprintf(cacheLine, sizeof(cacheLine), "[ART] title=%016llX cache=%s",
-                  static_cast<unsigned long long>(id), it != m_art.end() && it->second.bg ? "HIT" : "MISS");
+                  static_cast<unsigned long long>(id), art.bg ? "HIT" : "MISS");
     perfLine(cacheLine);
     // The background follows at once: its own picture if it's here, else the
     // card's art stands in until it comes (drawBackground), instead of the
     // last game's staying up for the seconds a 1280-wide picture can take.
-    (void)it;
     if (m_bgId != id) {
         m_bgPrevId = m_bgId;
         m_bgId = id;
@@ -2535,7 +2773,7 @@ void CardsActivity::takeSwitchUOrder() {
         m_settings.save();
         return;
     }
-    std::ifstream f("sdmc:/config/SwitchU/layout.json");
+    std::ifstream f("sdmc:/config/CardsNX/layout.json");
     nlohmann::json j;
     try {
         if (f) f >> j;
@@ -3039,6 +3277,10 @@ void CardsActivity::leave(int index, float seconds, std::function<void()> then) 
 #endif
     m_leaving = true;
     m_left = false;
+    // Settings > Sound > Music in games off: YouTube Music stops as a game (or app) starts.
+#ifdef SWITCHU_MENU
+    if (!m_settings.musicInGames && m_yt.playing) m_switube.command(Switube::Cmd::Pause);
+#endif
     m_leaveT = m_settings.motion ? 0.f : 0.98f;
     m_leaveFor = seconds * kLaunchPace[launchStyle()];
     m_leaveIndex = -1;
@@ -3068,6 +3310,7 @@ void CardsActivity::leave(int index, float seconds, std::function<void()> then) 
     closeOptions();
     m_pickOpen = false;
     m_musicOpen = false;
+    m_switubeBrowseOpen = false;
     m_moving = false;
 #ifdef SWITCHU_MENU
     m_newsOpen = false;
@@ -3184,67 +3427,80 @@ void CardsActivity::launchGame(const Game& g) {
 void CardsActivity::resumeOpen(int index) {
     leave(index, 0.85f, [this]() {
         m_discord.beginShutdown();
-        m_launcher.resumeApplication();
+        if (!m_launcher.resumeApplication()) {
+            comeBack();
+            say("Could not resume the suspended application.");
+        }
     });
 }
 
 // Another game or app is open: it closes first (starting one ends the other), then `next` starts.
-void CardsActivity::askCloseFirst(std::uint64_t open, const std::string& title, std::uint64_t next) {
+void CardsActivity::askCloseFirst(std::uint64_t open, const std::string& title, std::uint64_t next, std::string appletPath) {
     std::string name = tr("the game that's open");
     for (const auto& page : m_pages)
         for (const Game& o : page)
             if (o.id == open) name = o.name;
-    openMenu(trf("Close {game}?", {name}), {
-        action(trf("Close it and start {game}", {title}), [this, next, name]() {
+    std::vector<MenuItem> choices = {
+        action(trf("Close it and start {game}", {title}), [this, next, name, appletPath]() {
+            m_pendingNroPath = appletPath;
             m_pendingLaunch = next;
             m_launcher.terminateApplication();
             say(trf("Closing {game}...", {name}));
         }, true),
-        action("Cancel", [] {}),
-    });
+    };
+    if (!appletPath.empty()) choices.push_back(action("Keep game open and use applet mode",
+        [this, appletPath] { openNro(appletPath, true); }));
+    choices.push_back(action("Cancel", [] {}));
+    openMenu(trf("Close {game}?", {name}), std::move(choices));
 }
 
 // The daemon closes homebrew on HOME only while this file is there (Settings >
 // Home > Keep homebrew open is off).
 void CardsActivity::syncPopupsFlag() { // (the daemon's, during a game)
-    constexpr const char* kFlag = "sdmc:/config/SwitchU/no_popups";
+    constexpr const char* kFlag = "sdmc:/config/CardsNX/no_popups";
     std::error_code ec;
     if (m_settings.notificationCards) std::filesystem::remove(kFlag, ec);
     else std::ofstream(kFlag) << "1";
 }
 
 void CardsActivity::syncHomebrewFlag() {
-    constexpr const char* kFlag = "sdmc:/config/SwitchU/homebrew_close_on_home";
+    constexpr const char* kFlag = "sdmc:/config/CardsNX/homebrew_close_on_home";
     std::error_code ec;
     if (m_settings.keepHomebrew) std::filesystem::remove(kFlag, ec);
     else std::ofstream(kFlag) << "1";
 }
 #endif
 
-void CardsActivity::openNro(const std::string& path) {
+void CardsActivity::openNro(const std::string& path, bool applet) {
     int index = -1;
     for (size_t i = 0; i < games().size(); ++i)
         if (games()[i].path == path) index = static_cast<int>(i);
     if (index >= 0) m_settings.lastGame = idText(games()[(size_t)index].id);
     m_settings.lastPage = m_page >= kPageCount ? m_page : -1;
 #ifdef SWITCHU_MENU
-    if (const std::uint64_t open = runningId()) {
+    if (const std::uint64_t open = applet ? 0 : runningId(); open) {
         if (open == nroId(path)) { // left open (Settings > Home > Keep homebrew open): back to it
             resumeOpen(index);
             return;
         }
         // Another is open: it closes first (starting this one would end it unasked).
         askCloseFirst(open, index >= 0 ? games()[(size_t)index].name : std::filesystem::path(path).stem().string(),
-                      nroId(path));
+                      nroId(path), path);
         return;
     }
-    const std::uint64_t host = hostTitleId();
-    m_settings.hbPath = path; // what's open in that game now (runningId)
-    m_settings.hbHost = idText(host);
-    leave(index, 0.85f, [this, path, host]() {
+    const std::uint64_t host = applet ? 0 : hostTitleId();
+    if (!applet) m_settings.hbPath = path; // what's open in that game now (runningId)
+    if (!applet) m_settings.hbHost = idText(host);
+    if (applet) {
+        if (FILE* log = std::fopen("sdmc:/config/CardsNX/homebrew-applet.log", "w")) {
+            std::fprintf(log, "Applet requested for %s\n", path.c_str());
+            std::fclose(log);
+        }
+    }
+    leave(index, 0.85f, [this, path, host, applet]() {
         m_discord.beginShutdown();
         // (The homebrew menu itself: the Loader puts the user's own back and starts that.)
-        if (!m_launcher.launchNro(path == "sdmc:/hbmenu.nro" ? std::string("hbmenu") : path, host, launchUid())) {
+        if (!m_launcher.launchNro(path == "sdmc:/hbmenu.nro" ? std::string("hbmenu") : path, host, launchUid(), applet ? AppletLauncher::NroMode::Applet : AppletLauncher::NroMode::Default)) {
             comeBack();
             const std::string why = AppletLauncher::loaderError();
             say(why.empty() ? std::string("That app didn't start.") : why);
@@ -3304,6 +3560,7 @@ void CardsActivity::openBrowser() {
 // HomeNX's keyboard, kept above every screen that asks for it.
 void CardsActivity::ensureTextEntry() {
     ensureHxFonts();
+    applyTheme(); // (the style's colours, as they are now)
     if (!m_textEntry) {
         m_textEntry = std::make_shared<TextEntryScreen>();
         m_textEntry->setFont(&m_hxFont);
@@ -3349,7 +3606,7 @@ void CardsActivity::openSocial() {
         m_social->setFrosted(true);
         m_social->setGpu(&app().gpu(), &app().renderer());
         m_social->setTheme(&m_theme);
-        m_social->setIconDir("sdmc:/switch/SwitchU/icons");
+        m_social->setIconDir("sdmc:/switch/CardsNX/icons");
         m_social->setDiscord(&m_discord);
         SocialScreen::Callbacks cb;
         cb.onClosed = [this]() { m_audio.play("hide_modal"); };
@@ -3390,6 +3647,7 @@ void CardsActivity::openSocial() {
             if (!u.picture.empty() && tex->loadFromMemory(app().gpu(), app().renderer(), u.picture.data(), u.picture.size(), 128))
                 face = tex;
         }
+    applyTheme(); // (the style's colours, as they are now)
     m_audio.play("show_modal");
     m_social->show(uid, name, face);
     focusManager().setFocus(m_social.get());
@@ -3400,9 +3658,9 @@ void CardsActivity::ensureHxFonts() {
     m_hxFonts = true;
     auto& gpu = app().gpu();
     auto& ren = app().renderer();
-    const std::string dejavu = "sdmc:/switch/SwitchU/fonts/DejaVuSans.ttf";
+    const std::string dejavu = "sdmc:/switch/CardsNX/fonts/DejaVuSans.ttf";
     const std::string chosen = fontchoice::chosen("discord"); // HomeNX Settings > Fonts
-    const std::string path = chosen.empty() ? dejavu : "sdmc:/switch/SwitchU/fonts/" + chosen;
+    const std::string path = chosen.empty() ? dejavu : "sdmc:/switch/CardsNX/fonts/" + chosen;
     if (!m_hxFont.load(gpu, ren, path, 24) || !m_hxSmall.load(gpu, ren, path, 18)) {
         m_hxFont.load(gpu, ren, dejavu, 24);
         m_hxSmall.load(gpu, ren, dejavu, 18);
@@ -3418,7 +3676,7 @@ void CardsActivity::openDiscord() {
         m_discordPanel->setFont(&m_hxFont);
         m_discordPanel->setSmallFont(&m_hxSmall);
         m_discordPanel->setGpu(&app().gpu(), &app().renderer());
-        m_discordPanel->setLogoPath("sdmc:/switch/SwitchU/icons/discord.png");
+        m_discordPanel->setLogoPath("sdmc:/switch/CardsNX/icons/discord.png");
         m_discordPanel->setService(&m_discord);
         DiscordPanel::Callbacks cb;
         cb.onClosed = [this]() { m_audio.play("hide_modal"); };
@@ -3510,7 +3768,7 @@ constexpr const char* kUpdatesPath = "sdmc:/config/CardsNX/updates.json";
 
 // HomeNX's own apps come with HomeNX's updates.
 bool homenxOwn(const std::string& path) {
-    for (const char* own : {"/switch/NXToggle/", "/switch/Homebrew-Manager/", "/switch/CardsNX/", "/switch/SwitchU/",
+    for (const char* own : {"/switch/NXToggle/", "/switch/Homebrew-Manager/", "/switch/CardsNX/", "/switch/CardsNX/",
                             "/switch/HomeNX", "sdmc:/hbmenu.nro"})
         if (path.find(own) != std::string::npos) return true;
     return false;
@@ -3702,6 +3960,12 @@ void CardsActivity::pumpDaemon() {
                 m_settings.hbHost.clear();
                 const std::uint64_t next = m_pendingLaunch;
                 m_pendingLaunch = 0;
+                if (!m_pendingNroPath.empty()) {
+                    auto path = std::move(m_pendingNroPath);
+                    m_pendingNroPath.clear();
+                    openNro(path);
+                    return;
+                }
                 if (next)
                     for (const auto& page : m_pages)
                         for (const Game& g : page)
@@ -3733,12 +3997,46 @@ void CardsActivity::pumpDaemon() {
                 if ((n.payload & switchu::ns::AppViewFlag_IsGameCardInserted) || m_gameCard.contains(n.app_id))
                     invalidateGameCard();
                 break;
+            case M::CompanionLaunch: { // the companion app: play it, as if chosen here (not past the lock screen)
+                std::string nro; // (app_id 1: the homebrew in companion_nro.txt)
+                if (n.app_id == 1)
+                    if (FILE* f = std::fopen("sdmc:/config/CardsNX/companion_nro.txt", "r")) {
+                        char line[512] = {};
+                        if (std::fgets(line, sizeof(line), f)) nro = line;
+                        std::fclose(f);
+                    }
+                auto bare = [](const std::string& p) { return p.rfind("sdmc:", 0) == 0 ? p.substr(5) : p; };
+                if (!m_locked && !m_asleep)
+                    for (const auto& page : m_pages)
+                        for (const Game& g : page)
+                            if ((nro.empty() ? g.id == n.app_id : !g.path.empty() && bare(g.path) == bare(nro)) && g.action.empty()) {
+                                const Game copy = g;
+                                if (copy.path.empty()) launchGame(copy);
+                                else openNro(copy.path);
+                                return;
+                            }
+                break;
+            }
+            case M::CompanionSettings: // the companion app changed some settings: in use now
+                if (takePhoneSettings(m_settings)) {
+                    applyLayout(m3(), halo());
+                    applyTheme();
+                    m_clock24 = m_settings.clock24;
+                    m_audio.setMusic(homeMusic(), m_settings.musicVolume);
+                    m_audio.setShuffle(m_settings.shuffle);
+                    m_audio.setSounds(m_settings.sounds, m_settings.soundVolume);
+                }
+                break;
             case M::BatteryStatusChanged:
                 m_battery = std::to_string(switchu::smi::batteryPayloadPercentage(n.payload)) + "%";
                 m_charging = switchu::smi::batteryPayloadCharging(n.payload);
                 break;
             case M::SleepSequence: // stop drawing (a loop that keeps drawing never lets it sleep)
                 m_asleep = true;
+                // Sleeping stops onUpdate, so suspend polling here rather
+                // than relying on the next updateSwitube call.
+                m_switube.setWatching(false);
+                m_spWatch = false;
                 {
                     std::lock_guard<std::mutex> lk(m_mu);
                     m_workersAsleep = true;
@@ -3780,6 +4078,11 @@ void CardsActivity::pumpDaemon() {
                     // the music before the sleep; the resume below would play
                     // it over the lock). With the setting on, it keeps playing.
                     if (m_settings.lockMusic) m_audio.resume();
+                    else if (m_switubePausePendingForLock || m_switubePausedForLock) {
+                        m_switube.start();
+                        m_switube.setWatching(true);
+                        m_spWatch = true;
+                    }
                     break;
                 }
                 if (m_settings.lockScreen && !m_locked) {
@@ -3807,24 +4110,37 @@ void CardsActivity::pumpDaemon() {
 #endif
 
 // Everything open closes; true if something was.
-bool CardsActivity::closeEverything() {
+bool CardsActivity::closeEverything(bool preserveMusicConnection) {
     bool any = !m_menu.empty() || m_notifOpen || m_sheetOpen || m_moving || m_quickOpen || m_powerOpen || m_dotsOpen
-            || m_optOpen || m_pickOpen || m_musicOpen || m_spQrOpen || m_chanOpen || m_task != Task::None;
+            || m_optOpen || m_pickOpen || m_musicOpen || m_spQrOpen || m_chanOpen || m_switubeBrowseOpen || m_qrOpen
+            || m_task != Task::None || m_trophyOpen || m_profileOpen || m_pageGridOpen;
     closeTask();
     closeChannel(true);
     m_chanIn = 0.f; // (all at once, as the rest)
+    m_trophyOpen = m_profileOpen = m_pageGridOpen = false;
+    m_qrOpen = false;
     if (m_spQrOpen) {
         m_spQrOpen = false;
 #ifdef SWITCHU_MENU
         m_spotify.cancelLogin();
 #endif
     }
+    if (!preserveMusicConnection && (m_switubeBrowseOpen || m_musicOpen)) {
+        // Cancel browse/network work before returning focus to the game. Playback itself
+        // belongs to the resident media service and is deliberately left running.
+#ifdef SWITCHU_MENU
+        m_switube.setWatching(false);
+        m_spWatch = false;
+#endif
+    }
+    closeTask();
     m_powerOpen = false;
     m_dotsOpen = false;
     m_optOpen = false;
     m_optOut = 0.f; // (all at once: nothing fades over the lock or the game)
     m_pickOpen = false;
     m_musicOpen = false;
+    m_switubeBrowseOpen = false;
     if (m_moving) finishMove(false);
     m_menu.clear();
     m_menuOut = 0.f;
@@ -4029,7 +4345,7 @@ std::vector<std::string> ownPictures() {
     std::vector<std::string> own;
     std::error_code ec;
     std::filesystem::create_directories("sdmc:/config/CardsNX/backgrounds", ec);
-    for (const char* dir : {"sdmc:/config/CardsNX/backgrounds", "sdmc:/switch/SwitchU/lockscreen"})
+    for (const char* dir : {"sdmc:/config/CardsNX/backgrounds", "sdmc:/switch/CardsNX/lockscreen"})
         for (const auto& e : std::filesystem::directory_iterator(dir, ec)) {
             const std::string ext = lower(e.path().extension().string());
             if (e.is_regular_file(ec) && (ext == ".jpg" || ext == ".jpeg" || ext == ".png")) own.push_back(e.path().string());
@@ -4101,7 +4417,12 @@ void CardsActivity::openGallery(int mode) {
     startPickJob([all, mode, app, current = m_galleryCurrent]() {
         offScreenCore();
         *all = listAlbum();
-        if (app) all->erase(std::remove_if(all->begin(), all->end(), [app](const AlbumShot& s) { return s.app != app; }), all->end());
+        if (app) {
+            std::vector<AlbumShot> mine;
+            for (const AlbumShot& s : *all)
+                if (s.app == app) mine.push_back(s);
+            if (!mine.empty()) *all = std::move(mine); // (none of it: everything, not an empty Album)
+        }
         if (mode != 3) {
             std::vector<AlbumShot> pictures;
             if (mode != 4) pictures.emplace_back(); // (no key: no picture of its own)
@@ -4144,7 +4465,7 @@ void CardsActivity::deleteGalleryShot() {
     m_galleryStale = true;
     m_audio.play("toggle_off");
     if (m_galleryView) {
-        if (rest->empty()) m_galleryView = false;
+        if (rest->empty()) closeGalleryView();
         else {
             m_galleryAt = std::min(m_galleryAt, static_cast<int>(rest->size()) - 1);
             loadGalleryPicture();
@@ -4163,13 +4484,63 @@ void CardsActivity::drawGalleryAsk(nxui::Renderer& r) {
     textMid(r, m_fBody, hint, 640.f - measured(m_fBody, hint).x * 0.5f, 395.f, kMuted);
 }
 
+void CardsActivity::startVideo() {
+    if (!m_galleryAll || m_galleryAt < 0 || m_galleryAt >= static_cast<int>(m_galleryAll->size())) return;
+    const AlbumShot& shot = (*m_galleryAll)[(size_t)m_galleryAt];
+    if (shot.path.empty()) { // in the console's memory: copied out to the SD card first (a moment), then it plays
+        if (m_videoCopyJob.valid()) return;
+        stopVideo();
+        m_videoCopyAt = m_galleryAt;
+        m_videoCopyJob = std::async(std::launch::async, [shot]() {
+            offScreenCore();
+            return albumVideoFile(shot);
+        });
+        say("Getting the video from the console's memory...");
+        return;
+    }
+    playVideoFile(shot.path);
+}
+
+void CardsActivity::playVideoFile(const std::string& path) {
+    stopVideo();
+#ifdef SWITCHU_MENU
+    if (m_yt.playing) { // YouTube Music stops for the video (HOME's music already gives way to its sound)
+        m_switube.command(Switube::Cmd::Pause);
+        m_videoPausedMusic = true;
+    }
+#endif
+    m_video = std::make_unique<VideoPlayer>();
+    if (!m_video->open(path)) {
+        m_video.reset();
+        say("That video didn't play.");
+        return;
+    }
+    m_audio.play("activation");
+}
+
+void CardsActivity::stopVideo() {
+    m_video.reset(); // (its thread stops; HOME's music is back)
+#ifdef SWITCHU_MENU
+    if (m_videoPausedMusic) { // and YouTube Music, where it was
+        m_videoPausedMusic = false;
+        m_switube.command(Switube::Cmd::Resume);
+    }
+#endif
+    for (auto& tex : m_videoTex) tex.reset();
+    m_videoTexAt = -1;
+    m_videoPx.clear();
+    m_videoPx.shrink_to_fit();
+}
+
 void CardsActivity::loadGalleryPicture() {
+    stopVideo();
     if (!m_galleryAll || m_galleryAt < 0 || m_galleryAt >= static_cast<int>(m_galleryAll->size())) return;
     if (m_galleryJob.valid()) m_galleryJob.wait();
     const AlbumShot shot = (*m_galleryAll)[(size_t)m_galleryAt];
+    m_galleryTex.reset(); // (the last one's gone: its small one shows until this one's here)
     m_galleryJob = std::async(std::launch::async, [shot]() {
         offScreenCore();
-        return albumPixels(shot, 1280);
+        return albumPixels(shot, 1920); // (the whole picture: a screenshot is 1280 wide, your own can be more)
     });
 }
 
@@ -4210,7 +4581,7 @@ void CardsActivity::lock(bool shuffle) {
         m_fLock.load(app().gpu(), app().renderer(), fonts + "Inter-600.ttf", 104);
         m_fLockDate.load(app().gpu(), app().renderer(), fonts + "Inter-500.ttf", 28);
     }
-    closeEverything(); // (Discord's panel and the rest were drawn over the lock)
+    closeEverything(true); // keep music IPC alive until a requested pause is sent
     if (shuffle && !m_locked) switchu::lockpicture::next(armGetSystemTick()); // (not for a preview)
     m_lockGameId = 0;
     m_lockGameName.clear();
@@ -4240,6 +4611,17 @@ void CardsActivity::lock(bool shuffle) {
     // What was playing comes back when the lock opens (beginUnlock).
     m_musicPausedForLock = !m_settings.lockMusic;
     if (m_musicPausedForLock) m_audio.pause();
+#ifdef SWITCHU_MENU
+    m_switubePausedForLock = false;
+    // The media service may already be playing a stream started from another
+    // HomeNX surface (or Tesla). Watch passively; this does not launch it.
+    m_switubePausePendingForLock = !m_settings.lockMusic;
+    if (m_switubePausePendingForLock) {
+        m_switube.start();
+        m_switube.setWatching(true);
+        m_spWatch = true;
+    }
+#endif
     m_lockPicture = switchu::lockpicture::get(); // (HomeNX's look may have chosen it)
     loadLockPicture();
 #ifdef SWITCHU_MENU
@@ -4257,6 +4639,9 @@ void CardsActivity::beginUnlock() {
         m_musicPausedForLock = false;
         m_audio.resume();
     }
+    if (m_switubePausedForLock) switubeDo(Switube::Cmd::Resume);
+    m_switubePausedForLock = false;
+    m_switubePausePendingForLock = false;
 }
 
 #ifdef SWITCHU_MENU
@@ -4449,73 +4834,395 @@ void CardsActivity::drawLock(nxui::Renderer& r) {
     textMid(r, m_fLabel, hint, 640.f - measured(m_fLabel, hint).x * 0.5f, 648.f + lift, kWhite.withAlpha(0.85f * a * pulse));
 }
 
+// The first time (and Settings > About > Show the intro again): welcome; each page shown for real
+// behind a caption (CardsNX goes to it); the buttons; the three styles, live, to pick one; a few
+// settings; done. A goes on, B goes back a step, - skips the rest.
 namespace {
-struct IntroPage {
-    const char* title;
+enum IntroKind { kIntroWelcome, kIntroPage, kIntroButtons, kIntroStyle, kIntroSetup, kIntroDone };
+struct PageAbout {
     const char* text;
     const char* glyph;
 };
-const IntroPage kIntro[] = {
-    {"Welcome to CardsNX", "Your games are cards. Left and right move between them, A plays. Either stick works too.", "play"},
-    {"Each card's options", "+ on a card: its pictures, a new name, another page for it, or delete it. X closes the software that's open.", "dots"},
-    {"Pages", "ZL and ZR go through Games, Homebrew, Media and Nintendo. + on a game shows its achievements.", "sort"},
-#ifdef SWITCHU_MENU
-    {"Quick Settings and more", "R opens Quick Settings: music, brightness, Wi-Fi, Bluetooth and power. L opens Discord. The gear at the top is Settings.", "gear"},
-#else
-    {"Quick Settings and more", "R opens Quick Settings: music, brightness, Wi-Fi and power. The gear at the top is Settings.", "gear"},
-#endif
+const PageAbout kPageAbout[] = {
+    {"Every game you have, as a card. Left and right choose, A plays, + has its options.", "pad"},
+    {"Your apps from the SD card. When there's a newer version, its card says so and + updates it.", "cube"},
+    {"The console's own screens: the eShop, the Album, controllers, Mii and more.", "store"},
+    {"Video and music apps in one place. The ones you don't have yet can be downloaded from here.", "playc"},
 };
-constexpr int kIntroPages = static_cast<int>(sizeof(kIntro) / sizeof(kIntro[0]));
-const nxui::Rect kIntroCard{260.f, 150.f, 760.f, 420.f};
+struct IntroKey {
+    const char* key;
+    const char* does;
+};
+const IntroKey kIntroKeys[] = {
+    {"A", "Play the chosen game"},
+    {"+", "Its options: pictures, name, page, delete"},
+    {"ZL ZR", "Go through the pages"},
+    // (homenx's buttons: - is Quick Settings, L / R a screenful, Y the layout;
+    // Discord and the notifications are the bar's buttons.)
+    {"-", "Quick Settings: music, Wi-Fi, brightness"},
+    {"L R", "A screenful of cards at a time"},
+    {"Y", "Change the layout (hold: move the card)"},
+    {"X", "Close the software that's open"},
+    {"HOME", "Back here from a game"},
+};
+const char* const kStyleNames[] = {"Default", "Material 3", "Soft", "Snow"};
+constexpr int kStyles = 4;
 } // namespace
+
+std::vector<CardsActivity::IntroStep> CardsActivity::introSteps() const {
+    std::vector<IntroStep> steps{{kIntroWelcome, 0}};
+    for (int p = 0; p < pageCount(); ++p) {
+        const int page = m_settings.pageOrder[(size_t)p];
+        if (page < kPageCount && !pageHidden(page)) steps.push_back({kIntroPage, page});
+    }
+    for (int k : {kIntroButtons, kIntroStyle, kIntroSetup, kIntroDone}) steps.push_back({k, 0});
+    return steps;
+}
+
+void CardsActivity::enterIntroStep() {
+    m_introStepIn = m_settings.motion ? 0.f : 1.f;
+    const std::vector<IntroStep> steps = introSteps();
+    const IntroStep step = steps[(size_t)std::clamp(m_introPage, 0, static_cast<int>(steps.size()) - 1)];
+    if (step.kind == kIntroPage) goToPage(step.page, 0);
+    if (step.kind == kIntroSetup && m_introRows.empty()) { // Settings' own rows (switches and choices only)
+        buildSettings();
+        for (const char* label : {"Music", "Launch animation", "Animations", "Ask who's playing", "Lock screen"}) {
+            bool found = false;
+            for (const Section& s : m_sheet)
+                for (const MenuItem& row : s.rows)
+                    if (!found && row.label == label && (row.kind == MenuItem::Toggle || row.kind == MenuItem::Choice)) {
+                        m_introRows.push_back(row);
+                        found = true;
+                    }
+        }
+        m_introRows.push_back(choice("Clock", [this]() { return std::string(m_settings.clock24 ? "24-hour" : "12-hour"); },
+            [this](int) {
+                m_settings.clock24 = !m_settings.clock24;
+                m_clock24 = m_settings.clock24;
+                m_settings.save();
+            }));
+        m_introRowSel = 0;
+    }
+}
 
 void CardsActivity::updateIntro(float dt) {
     m_introIn = std::min(1.f, m_introIn + dt / 0.35f);
+    m_introStepIn = std::min(1.f, m_introStepIn + dt / 0.6f);
     auto& in = app().input();
     using B = nxui::Button;
-    const bool next = in.isDown(B::A) || in.isDown(B::DRight) || in.isDown(B::LStickR) || in.touchUp();
-    const bool back = in.isDown(B::DLeft) || in.isDown(B::LStickL);
-    if (in.isDown(B::B) || in.isDown(B::Plus) || (next && m_introPage == kIntroPages - 1)) { // done (B skips)
+    const std::vector<IntroStep> steps = introSteps();
+    const int last = static_cast<int>(steps.size()) - 1;
+    m_introPage = std::clamp(m_introPage, 0, last);
+    const IntroStep step = steps[(size_t)m_introPage];
+    const bool up = in.isDown(B::DUp) || in.isDown(B::LStickU), down = in.isDown(B::DDown) || in.isDown(B::LStickD);
+    const bool left = in.isDown(B::DLeft) || in.isDown(B::LStickL), right = in.isDown(B::DRight) || in.isDown(B::LStickR);
+    bool next = in.isDown(B::A), back = in.isDown(B::B);
+    const int rows = static_cast<int>(m_introRows.size());
+    auto useRow = [&](MenuItem& row, int d) { // a switch flips, a choice moves on
+        if (!row.change) return;
+        row.change(d);
+        m_audio.play(row.kind == MenuItem::Toggle ? "toggle_on" : "navigation");
+    };
+    if (in.touchUp()) { // the style tiles and the setup rows; anywhere else goes on
+        const float x = in.touchX(), y = in.touchY();
+        int hit = -1;
+        for (size_t i = 0; i < m_introHits.size(); ++i)
+            if (m_introHits[i].contains(x, y)) hit = static_cast<int>(i);
+        if (step.kind == kIntroStyle && hit >= 0 && hit < kStyles) {
+            m_settings.style = hit;
+            applyLayout(m3(), halo());
+            m_settings.save();
+            m_audio.play("navigation");
+        } else if (step.kind == kIntroSetup && hit >= 0 && hit < rows) {
+            m_introRowSel = hit;
+            useRow(m_introRows[(size_t)hit], 1);
+        } else {
+            next = true;
+        }
+    }
+    if (in.isDown(B::Minus) || (next && m_introPage == last)) { // done (or skipped)
         m_introOpen = false;
         m_settings.introDone = true;
         m_settings.save();
+        m_introRows.clear();
         m_audio.play("hide_modal");
-        openFirstSetup();
+        goToPage(kGames, 0);
         return;
     }
-    if (next) {
-        ++m_introPage;
-        m_audio.play("navigation");
-    } else if (back && m_introPage > 0) {
+    if (step.kind == kIntroStyle) { // left and right try each style on, live
+        const int d = left ? -1 : right ? 1 : 0;
+        if (d && m_settings.style + d >= 0 && m_settings.style + d < kStyles) {
+            m_settings.style += d;
+            applyLayout(m3(), halo());
+            m_settings.save();
+            m_audio.play("navigation");
+        }
+    } else if (step.kind == kIntroSetup) { // up and down through the rows (and Continue), A or < > change one
+        if (up && m_introRowSel > 0) {
+            --m_introRowSel;
+            m_audio.play("navigation");
+        }
+        if (down && m_introRowSel < rows) {
+            ++m_introRowSel;
+            m_audio.play("navigation");
+        }
+        if (m_introRowSel < rows) {
+            MenuItem& row = m_introRows[(size_t)m_introRowSel];
+            if (left || right) useRow(row, left ? -1 : 1);
+            if (next) useRow(row, 1);
+            next = false;
+        }
+    } else {
+        next = next || right;
+        back = back || left;
+    }
+    if (back && m_introPage > 0) {
         --m_introPage;
+        enterIntroStep();
+        m_audio.play("navigation");
+    } else if (next) {
+        ++m_introPage;
+        enterIntroStep();
         m_audio.play("navigation");
     }
 }
 
+// A style, small: the screen as it looks in it, with your own covers and the game's colours.
+void CardsActivity::drawStylePreview(nxui::Renderer& r, const nxui::Rect& tile, int style, float a) {
+    const float k = tile.width / 1280.f;
+    auto R = [&](float x, float y, float w, float h) { return nxui::Rect{tile.x + x * k, tile.y + y * k, w * k, h * k}; };
+    float h, s, l;
+    toHsl(m_m3Seed.a > 0.f ? m_m3Seed : accent(), h, s, l);
+    if (style == 3) s = 0.f; // (Snow: no colour)
+    const float p = s < 0.08f ? s : std::clamp(s * 1.25f, 0.45f, 0.9f), n = std::min(1.f, s / 0.6f);
+    std::vector<const nxui::Texture*> covers;
+    for (const Game& g : m_pages[kGames]) {
+        auto it = m_art.find(g.id);
+        if (it != m_art.end() && it->second.card && it->second.card->valid()) covers.push_back(it->second.card.get());
+        if (covers.size() == 4) break;
+    }
+    auto cover = [&](const nxui::Rect& at, float radius, int i) {
+        if (i < static_cast<int>(covers.size())) drawCover(r, covers[(size_t)i], at, radius, kWhite.withAlpha(a));
+        else r.drawRoundedRect(at, hsl(h + 0.08f * static_cast<float>(i), 0.35f * n, 0.45f, a), radius);
+    };
+    r.pushClipRect(tile);
+    if (style == 0) { // the glass look
+        r.drawGradientRect(tile, nxui::Color(0.36f, 0.41f, 0.55f, a), nxui::Color(0.22f, 0.25f, 0.34f, a));
+        for (float x : {134.f, 219.f, 304.f}) r.drawRoundedRect(R(x - 38.f, 9.f, 77.f, 77.f), nxui::Color(1.f, 1.f, 1.f, 0.22f * a), 38.f * k);
+        r.drawRoundedRect(R(560.f, 21.f, 312.f, 52.f), nxui::Color(1.f, 1.f, 1.f, 0.22f * a), 26.f * k);
+        for (int i = 0; i < 5; ++i) cover(R(136.f + 250.f * static_cast<float>(i) - (i ? 0.f : 5.f), i ? 139.f : 125.f, i ? 240.f : 250.f, i ? 340.f : 354.f), 26.f * k, i);
+        r.drawRoundedRectOutline(R(131.f, 125.f, 250.f, 354.f), accent(a), 26.f * k, 2.f);
+        r.drawRoundedRect(R(186.f, 503.f, 907.f, 207.f), nxui::Color(1.f, 1.f, 1.f, 0.16f * a), 35.f * k);
+        r.drawRoundedRect(R(208.f, 611.f, 262.f, 77.f), kWhite.withAlpha(a), 38.f * k);
+    } else { // Material 3, Soft: the rail, the title, the chips, the round panel
+        const bool sft = style == 2;
+        const nxui::Color face = sft ? hsl(h, 0.10f * n, 0.165f) : hsl(h, 0.21f * n, 0.075f);
+        const nxui::Color raised = sft ? face : hsl(h, 0.19f * n, 0.135f);
+        const nxui::Color primary = hsl(h, p, sft ? 0.70f : 0.84f), primaryC = hsl(h, p * (sft ? 1.f : 0.8f), sft ? 0.55f : 0.52f);
+        const nxui::Color dark = hsl(h, 0.14f * n, 0.085f), light = hsl(h, 0.08f * n, 0.245f);
+        auto surface = [&](const nxui::Rect& b, float radius) {
+            if (sft) {
+                r.drawRoundedRect({b.x + 3.f, b.y + 3.f, b.width, b.height}, dark.withAlpha(0.8f * a), radius);
+                r.drawRoundedRect({b.x - 2.f, b.y - 2.f, b.width, b.height}, light.withAlpha(0.6f * a), radius);
+            }
+            r.drawRoundedRect(b, raised.withAlpha(a), radius);
+        };
+        r.drawRect(tile, face.withAlpha(a));
+        surface(R(16.f, 16.f, 84.f, 688.f), 42.f * k);
+        r.drawRoundedRect(R(30.f, 168.f, 56.f, 32.f), (sft ? dark : primaryC).withAlpha(a), 16.f * k);
+        r.drawRoundedRect(R(131.f, 26.f, 230.f, 34.f), hsl(h, 0.26f * n, 0.92f, 0.9f * a), 8.f * k); // (the title)
+        surface(R(860.f, 22.f, 393.f, 52.f), 26.f * k);
+        r.drawRoundedRect(R(131.f, 98.f, 130.f, 36.f), (sft ? dark : primary).withAlpha(a), 18.f * k);
+        surface(R(273.f, 98.f, 150.f, 36.f), 18.f * k);
+        for (int i = 0; i < 4; ++i) cover(R(144.f + 262.f * static_cast<float>(i) - (i ? 0.f : 5.f), i ? 170.f : 156.f, i ? 240.f : 250.f, i ? 340.f : 354.f), 34.f * k, i);
+        r.drawRoundedRectOutline(R(135.f, 152.f, 258.f, 362.f), primary.withAlpha(a), 38.f * k, 2.f);
+        surface(R(131.f, 530.f, 1122.f, 170.f), 46.f * k);
+        r.drawRoundedRect(R(880.f, 577.f, 188.f, 76.f), primaryC.withAlpha(a), 38.f * k);
+        for (int i = 0; i < 2; ++i) surface(R(1080.f + 88.f * static_cast<float>(i), 577.f, 76.f, 76.f), 22.f * k);
+    }
+    r.popClipRect();
+}
+
 void CardsActivity::drawIntro(nxui::Renderer& r) {
+    m_introHits.clear();
     if (!m_introOpen) return;
-    const float a = easeOut(m_introIn);
-    r.drawRect({0.f, 0.f, 1280.f, 720.f}, nxui::Color(0.f, 0.f, 0.f, 0.55f * a));
-    const nxui::Rect card = scaled(kIntroCard, 0.95f + 0.05f * easeOutBack(m_introIn));
-    frost(r, card, 34.f, nxui::Color(0.08f, 0.09f, 0.13f, 0.9f * a));
-    r.drawRoundedRectOutline(card, nxui::Color(1.f, 1.f, 1.f, 0.16f * a), 34.f, 1.5f);
-    const IntroPage& page = kIntro[std::clamp(m_introPage, 0, kIntroPages - 1)];
-    const float cx = card.x + card.width * 0.5f;
-    r.drawCircle({cx, card.y + 86.f}, 42.f, accent(0.9f * a), 48);
-    icon(r, page.glyph, cx, card.y + 86.f, 40.f, kWhite.withAlpha(a));
-    textMid(r, m_fTitle, page.title, cx - measured(m_fTitle, page.title).x * 0.5f, card.y + 170.f, kWhite.withAlpha(a));
-    float y = card.y + 222.f;
-    for (const std::string& line : wrap(m_fBody, page.text, card.width - 120.f)) {
-        textMid(r, m_fBody, line, cx - measured(m_fBody, line).x * 0.5f, y, kMuted.withAlpha(a));
-        y += 32.f;
+    if (!m_headFont) {
+        m_headFont = true;
+        m_fHead.load(app().gpu(), app().renderer(), std::string(kAssets) + "fonts/Inter-700.ttf", 40);
     }
-    for (int i = 0; i < kIntroPages; ++i) { // where you are
-        const float dx = (static_cast<float>(i) - (kIntroPages - 1) * 0.5f) * 22.f;
-        r.drawCircle({cx + dx, card.y + card.height - 66.f}, i == m_introPage ? 6.f : 4.f,
-                     nxui::Color(1.f, 1.f, 1.f, (i == m_introPage ? 0.95f : 0.35f) * a), 16);
+    const std::vector<IntroStep> steps = introSteps();
+    const int at = std::clamp(m_introPage, 0, static_cast<int>(steps.size()) - 1);
+    const IntroStep step = steps[(size_t)at];
+    const float a = easeOut(m_introIn), e = easeOut(m_introStepIn);
+    const bool md = m3();
+    const nxui::Color ink = md ? m_m3.onSurface : kWhite, quiet = md ? m_m3.onSurfaceVar : kMuted;
+    const nxui::Color hue = md ? m_m3.primary : accent();
+    const float spin = m_settings.motion ? m_decoTime * 0.3f : 0.f, rise = 34.f * (1.f - e), ea = e * a;
+    const float ring = 0.8f + 0.2f * std::sin(m_decoTime * 5.f);
+    auto centred = [&](nxui::Font& f, const std::string& t, float cy, const nxui::Color& c, float scale = 1.f) {
+        const std::string shown = tr(t);
+        textMid(r, f, shown, 640.f - measured(f, shown).x * scale * 0.5f, cy, c, scale);
+    };
+    auto badge = [&](float cx, float cy, float rad, const char* glyph, float alpha) { // an icon in its own shape
+        if (md) {
+            drawBumpy(r, cx, cy, rad, 8, 0.09f, m_m3.primaryC.withAlpha(alpha), spin);
+            icon(r, glyph, cx, cy, rad * 1.05f, m_m3.onPrimaryC.withAlpha(alpha));
+        } else {
+            r.drawCircle({cx, cy}, rad, accent(0.9f * alpha), 48);
+            icon(r, glyph, cx, cy, rad * 1.05f, kWhite.withAlpha(alpha));
+        }
+    };
+    const bool tour = step.kind == kIntroPage;
+    r.drawRect({0.f, 0.f, 1280.f, 720.f}, nxui::Color(0.f, 0.f, 0.f, (tour ? 0.2f : 0.8f) * a));
+
+    switch (step.kind) {
+        case kIntroWelcome: { // three of your covers fan up into place, then the words
+            std::vector<const nxui::Texture*> covers;
+            for (const Game& g : m_pages[kGames]) {
+                auto it = m_art.find(g.id);
+                if (it != m_art.end() && it->second.card && it->second.card->valid()) covers.push_back(it->second.card.get());
+                if (covers.size() == 3) break;
+            }
+            for (int k : {0, 2, 1}) { // (the middle one last, on top)
+                const float t = easeOutBack(clamp01(m_introStepIn * 1.8f - 0.25f * static_cast<float>(k == 1 ? 2 : k)));
+                const float sc = k == 1 ? 1.f : 0.84f, dx = static_cast<float>(k - 1) * 150.f * t;
+                nxui::Rect card{640.f - 105.f * sc + dx, 120.f + (k == 1 ? 0.f : 30.f) + 220.f * (1.f - t), 210.f * sc, 297.f * sc};
+                const float ca = a * clamp01(t * 1.5f);
+                r.drawRoundedRect({card.x + 6.f, card.y + 14.f, card.width, card.height}, nxui::Color(0.f, 0.f, 0.f, 0.35f * ca), 26.f);
+                if (k < static_cast<int>(covers.size())) drawCover(r, covers[(size_t)k], card, 26.f, kWhite.withAlpha(ca));
+                else r.drawRoundedRect(card, hue.withAlpha((0.5f + 0.25f * static_cast<float>(k)) * ca), 26.f);
+                if (k == 1) r.drawRoundedRectOutline({card.x - 4.f, card.y - 4.f, card.width + 8.f, card.height + 8.f}, hue.withAlpha(ca), 30.f, 4.f);
+            }
+            const float te = easeOut(m_introStepIn * 1.6f - 0.6f);
+            centred(m_fHead, "Welcome to CardsNX", 486.f + 30.f * (1.f - te), ink.withAlpha(te * a), 1.1f);
+            centred(m_fBody, "Your games and apps, as cards. Here's a quick look around.", 540.f + 30.f * (1.f - te), quiet.withAlpha(te * a));
+            break;
+        }
+        case kIntroPage: { // the page itself shows behind; a caption over the bottom
+            nxui::Rect focus;
+            float chosen = 0.f;
+            if (!games().empty() && cardRect(sel(), focus, chosen)) {
+                const float pad = 14.f;
+                const nxui::Rect hole{focus.x - pad, focus.y - pad, focus.width + 2.f * pad, focus.height + 2.f * pad};
+                const nxui::Color shade(0.f, 0.f, 0.f, 0.6f * ea);
+                r.drawRect({0.f, 0.f, 1280.f, hole.y}, shade);
+                r.drawRect({0.f, hole.y + hole.height, 1280.f, 720.f - hole.y - hole.height}, shade);
+                r.drawRect({0.f, hole.y, hole.x, hole.height}, shade);
+                r.drawRect({hole.x + hole.width, hole.y, 1280.f - hole.x - hole.width, hole.height}, shade);
+                const float pulse = 0.7f + 0.3f * std::sin(m_decoTime * 4.f);
+                r.drawRoundedRectOutline(hole, hue.withAlpha(pulse * ea), 14.f, 4.f);
+            }
+            const PageAbout& about = kPageAbout[std::clamp(step.page, 0, kPageCount - 1)];
+            const nxui::Rect cap{200.f, 532.f + rise, 880.f, 150.f};
+            frost(r, cap, 40.f, nxui::Color(0.08f, 0.09f, 0.13f, 0.92f * ea));
+            badge(cap.x + 72.f, cap.y + cap.height * 0.5f, 40.f, about.glyph, ea);
+            const float tx = cap.x + 136.f, room = cap.width - 160.f;
+            textMid(r, m_fHead, pageName(step.page), tx, cap.y + 42.f, ink.withAlpha(ea), 0.8f);
+            float y = cap.y + 84.f;
+            for (const std::string& line : wrap(m_fBody, about.text, room)) {
+                textMid(r, m_fBody, line, tx, y, quiet.withAlpha(ea));
+                y += 28.f;
+            }
+            break;
+        }
+        case kIntroButtons: { // what each button does, two columns
+            centred(m_fHead, "Your buttons", 120.f + rise, ink.withAlpha(ea));
+            const int n = static_cast<int>(sizeof(kIntroKeys) / sizeof(kIntroKeys[0]));
+            for (int i = 0; i < n; ++i) {
+                const float de = easeOut(m_introStepIn * 1.6f - 0.06f * static_cast<float>(i));
+                const float x = i % 2 ? 680.f : 180.f, y = 200.f + 84.f * static_cast<float>(i / 2) + 24.f * (1.f - de);
+                const nxui::Rect row{x, y, 420.f, 68.f};
+                frost(r, row, 34.f, nxui::Color(0.12f, 0.13f, 0.18f, 0.9f * de * a));
+                const std::string key = kIntroKeys[i].key;
+                const float kw = std::max(48.f, measured(m_fPill, key).x + 26.f);
+                const nxui::Rect pill{row.x + 12.f, row.y + 14.f, kw, 40.f};
+                r.drawRoundedRect(pill, hue.withAlpha(de * a), 20.f);
+                textMid(r, m_fPill, key, pill.x + (kw - measured(m_fPill, key).x) * 0.5f, pill.y + 20.f,
+                        (md ? m_m3.onPrimary : nxui::Color(0.05f, 0.06f, 0.1f, 1.f)).withAlpha(de * a));
+                textMid(r, m_fBody, fit(m_fBody, kIntroKeys[i].does, row.width - kw - 44.f), pill.x + kw + 16.f, row.y + 34.f,
+                        ink.withAlpha(de * a));
+            }
+            break;
+        }
+        case kIntroStyle: { // the three styles side by side, the chosen one lifted; it's applied as you choose
+            centred(m_fHead, "Pick a style", 110.f + rise, ink.withAlpha(ea));
+            centred(m_fBody, "It changes as you choose. Settings > Look > Style changes it later.", 156.f + rise, quiet.withAlpha(ea));
+            for (int i = 0; i < kStyles; ++i) {
+                const bool on = m_settings.style == i;
+                const float de = easeOut(m_introStepIn * 1.6f - 0.12f * static_cast<float>(i));
+                nxui::Rect tile{90.f + 280.f * static_cast<float>(i), 250.f + 40.f * (1.f - de), 260.f, 146.f};
+                if (on) tile = scaled(tile, 1.06f);
+                m_introHits.push_back(tile);
+                r.drawRoundedRect({tile.x + 6.f, tile.y + 14.f, tile.width, tile.height}, nxui::Color(0.f, 0.f, 0.f, 0.4f * de * a), 22.f);
+                drawStylePreview(r, tile, i, de * a);
+                if (on) r.drawRoundedRectOutline({tile.x - 5.f, tile.y - 5.f, tile.width + 10.f, tile.height + 10.f},
+                                                 hue.withAlpha(ring * de * a), 8.f, 5.f);
+                const std::string name = kStyleNames[i];
+                textMid(r, m_fLabel, name, tile.x + (tile.width - measured(m_fLabel, name).x) * 0.5f, tile.y + tile.height + 36.f,
+                        (on ? hue : quiet).withAlpha(de * a));
+            }
+            centred(m_fBody, "< > to choose, A when you like it", 560.f + rise, quiet.withAlpha(ea));
+            break;
+        }
+        case kIntroSetup: { // a few settings, as Settings has them, then Continue
+            centred(m_fHead, "Set it up", 110.f + rise, ink.withAlpha(ea));
+            const int rows = static_cast<int>(m_introRows.size());
+            const float top = 170.f + rise;
+            const nxui::Rect group{330.f, top - 8.f, 620.f, 64.f * static_cast<float>(rows) + 8.f};
+            frost(r, group, 28.f, nxui::Color(0.12f, 0.13f, 0.18f, 0.9f * ea));
+            for (int i = 0; i < rows; ++i) {
+                const nxui::Rect row{340.f, top + 64.f * static_cast<float>(i), 600.f, 56.f};
+                m_introHits.push_back(row);
+                drawRow(r, m_introRows[(size_t)i], row, i == m_introRowSel, ea, true);
+            }
+            const nxui::Rect go{540.f, top + 64.f * static_cast<float>(rows) + 30.f, 200.f, 56.f};
+            m_introHits.push_back(go);
+            if (md) softSurface(r, go, 28.f, m_m3.primaryC, ea);
+            else r.drawRoundedRect(go, accent(ea), 28.f);
+            if (m_introRowSel == rows) r.drawRoundedRectOutline({go.x - 4.f, go.y - 4.f, go.width + 8.f, go.height + 8.f}, hue.withAlpha(ring * ea), 32.f, 3.f);
+            const std::string cont = "Continue";
+            textMid(r, m_fPill, cont, go.x + (go.width - measured(m_fPill, cont).x) * 0.5f, go.y + 28.f,
+                    (md ? m_m3.onPrimaryC : kWhite).withAlpha(ea));
+            break;
+        }
+        default: { // done: little cards burst out, the words
+            for (int i = 0; i < 16; ++i) {
+                const float ang = 6.28318f * static_cast<float>(i) / 16.f + 0.3f, d = 60.f + 300.f * e;
+                const float sz = 26.f - 8.f * e;
+                const nxui::Rect bit{640.f + std::cos(ang) * d - sz * 0.5f, 300.f + std::sin(ang) * d * 0.7f - sz * 0.7f, sz, sz * 1.4f};
+                r.drawRoundedRect(bit, (i % 2 ? hue : quiet).withAlpha((1.f - e * 0.85f) * a), 6.f);
+            }
+            badge(640.f, 300.f, 56.f * easeOutBack(m_introStepIn), "play", a);
+            centred(m_fHead, "You're all set", 430.f + rise, ink.withAlpha(ea), 1.1f);
+            centred(m_fBody, "Press A to start. Settings > About shows this again.", 484.f + rise, quiet.withAlpha(ea));
+            break;
+        }
     }
-    const std::string hint = m_introPage == kIntroPages - 1 ? "A Start" : "A Next    B Skip";
-    textMid(r, m_fBody, hint, cx - measured(m_fBody, hint).x * 0.5f, card.y + card.height - 34.f, kMuted.withAlpha(0.8f * a));
+
+    // Where you are (the step a long dot), and the buttons.
+    const int count = static_cast<int>(steps.size());
+    for (int i = 0; i < count; ++i) {
+        const float x = 640.f + (static_cast<float>(i) - static_cast<float>(count - 1) * 0.5f) * 20.f;
+        if (i == at) r.drawRoundedRect({x - 11.f, 700.f, 22.f, 8.f}, hue.withAlpha(a), 4.f);
+        else r.drawCircle({x, 704.f}, 4.f, quiet.withAlpha(0.45f * a), 12);
+    }
+    // The buttons: top right, on a backing of their own so they're easy to see.
+    auto buttons = [&](std::initializer_list<std::pair<const char*, const char*>> hints) {
+        float w = 0.f;
+        for (const auto& hint : hints)
+            w += measured(m_fBody, hint.second).x * 0.9f + std::max(28.f, measured(m_fBadge, hint.first).x + 16.f) + 30.f;
+        const nxui::Rect back{1250.f - w + 4.f, 18.f, w + 10.f, 48.f};
+        if (md) {
+            softSurface(r, back, 24.f, m_m3.surfaceC, 0.95f * a);
+        } else {
+            frost(r, back, 24.f, nxui::Color(0.08f, 0.09f, 0.13f, 0.85f * a));
+            r.drawRoundedRectOutline(back, nxui::Color(1.f, 1.f, 1.f, 0.16f * a), 24.f, 1.5f);
+        }
+        drawHints(r, 1246.f, 42.f, hints, a);
+    };
+    if (at == count - 1) buttons({{"A", "Done"}, {"B", "Back"}});
+    else if (at == 0) buttons({{"A", "Next"}, {"-", "Skip"}});
+    else buttons({{"A", "Next"}, {"B", "Back"}, {"-", "Skip"}});
 }
 
 // HOME pressed while HOME shows: things close; else back to the open game;
@@ -4538,16 +5245,16 @@ void CardsActivity::handleHome() {
         m_audio.play("hide_modal");
         return;
     }
+#ifdef SWITCHU_MENU
     if (const std::uint64_t open = runningId()) {
-        for (const auto& page : m_pages)
-            for (const Game& g : page)
-                if (g.id == open) {
-                    const Game copy = g;
-                    launchGame(copy);
-                    return;
-                }
+        // The application accessor belongs to the host even when a homebrew card
+        // has a different ID or the host is absent from this page.
+        const auto& page = games();
+        auto card = std::find_if(page.begin(), page.end(), [open](const Game& g) { return g.id == open; });
+        resumeOpen(card == page.end() ? -1 : static_cast<int>(card - page.begin()));
         return;
     }
+#endif
     goToPage(m_settings.pageOrder[0]);
     m_zone = Zone::Cards;
     select(0);
@@ -4566,6 +5273,7 @@ void CardsActivity::openMenu(std::string title, std::vector<MenuItem> items) {
     std::function<void()> parent = std::move(m_backArmParent);
     if (m_backArm && m_backArmList && !again) m_backClaimed = true;
     std::function<void()> back = takeBackArm();
+    m_switubeTrackBack = {};
     m_menuTitle = std::move(title);
     m_menu = std::move(items);
     m_menuBack = again ? std::move(parent) : std::move(back);
@@ -4665,6 +5373,7 @@ plus::Card CardsActivity::plusCard(const Game& g) const {
 #else
     c.canClose = c.canPanel = false;
 #endif
+    c.hasPath = g.homebrew && !g.path.empty() && g.action.empty();
     c.showDetails = !m_settings.xmbView || !m_settings.crossPlusDetails;
     c.deletable = (!g.path.empty() && g.action.empty() && g.path != "sdmc:/hbmenu.nro") // a .nro
                || (g.path.empty() && g.action.empty());                                 // on the console
@@ -4978,6 +5687,14 @@ CardsActivity::MenuItem CardsActivity::plusItem(plus::Entry e, const Game& g) {
         item = action("Hide this card", [this, g]() { hideCard(g); }); // (it stays installed)
         item.glyph = "moon";
         break;
+    case E::OpenApplet: // (CardsNX: a .nro as a library applet, not over a game)
+        item = action("Open in applet mode", [this, path = g.path] { openNro(path, true); });
+        item.glyph = "play";
+        break;
+    case E::Achievements: // (CardsNX: medals, level, This game / All games)
+        item = action("Achievements", [this]() { openTrophies(); });
+        item.glyph = "trophy";
+        break;
     }
     return item;
 }
@@ -5056,7 +5773,7 @@ CardsActivity::Achieved CardsActivity::collectAchievements(const std::vector<Pla
     const bool first = !e.existed; // what was earned before HomeNX counted: kept without a word
     const long long now = static_cast<long long>(std::time(nullptr));
     bool changed = false;
-    const bool milestones = ach::milestonesEnabled();
+    const bool milestones = true; // (Settings' switch for them went with the old rows)
     if (every) { // every game's stats: each one's milestones, and the totals the overlay shows
         std::uint64_t total = 0;
         std::uint32_t played = 0;
@@ -5095,6 +5812,8 @@ CardsActivity::Achieved CardsActivity::collectAchievements(const std::vector<Pla
                 if (it != names.end()) game = " (" + it->second + ")";
             }
             out.said.push_back(tr(m.name) + game);
+            out.unlocks.push_back({tr(m.name), game.size() > 3 ? game.substr(2, game.size() - 3) : std::string(),
+                                   static_cast<int>(m.tier), ach::tierPoints(m.tier)});
         };
         if (milestones && overall) for (const ach::Milestone& m : ach::kOverall) said(m);
         else if (milestones) for (const ach::Milestone& m : ach::kPerGame) said(m);
@@ -5102,10 +5821,686 @@ CardsActivity::Achieved CardsActivity::collectAchievements(const std::vector<Pla
             const std::uint64_t title = std::strtoull(who.c_str(), nullptr, 16);
             const auto it = names.find(title);
             for (const switchu::packs::Achievement& p : switchu::packs::load(title).list)
-                if ("p." + p.id == id) out.said.push_back(p.name + (it != names.end() ? " (" + it->second + ")" : std::string()));
+                if ("p." + p.id == id) {
+                    out.said.push_back(p.name + (it != names.end() ? " (" + it->second + ")" : std::string()));
+                    out.unlocks.push_back({p.name, it != names.end() ? it->second : std::string(), 1,
+                                           ach::tierPoints(ach::Tier::Silver)});
+                }
         }
     }
     return out;
+}
+
+// ---------------------------------------------------------------- Profile and search
+
+namespace {
+const nxui::Rect kProfileBox{150.f, 24.f, 980.f, 672.f};
+nxui::Rect profileButtonRect(int i, int count) { // the buttons along the bottom, centred
+    const float w = 230.f, gap = 16.f, total = w * static_cast<float>(count) + gap * static_cast<float>(count - 1);
+    return {kProfileBox.x + (kProfileBox.width - total) * 0.5f + (w + gap) * static_cast<float>(i), kProfileBox.y + 598.f, w, 50.f};
+}
+nxui::Rect profileAccountRect(int i, int count) { // the console's accounts, in a row
+    const float gap = 12.f, room = kProfileBox.width - 100.f;
+    const float w = std::min(214.f, (room - gap * static_cast<float>(std::max(0, count - 1))) / static_cast<float>(std::max(1, count)));
+    return {kProfileBox.x + 50.f + (w + gap) * static_cast<float>(i), kProfileBox.y + 494.f, w, 84.f};
+}
+} // namespace
+
+// Your picture at the top: you, your level and best medals (the shelf), your play, the console's
+// accounts with their friend codes (A on one plays as it), and what to do from here.
+void CardsActivity::openProfile() {
+    namespace ach = switchu::achievements;
+    m_profileName.clear();
+    app().gpu().waitIdle(); // (the accounts' pictures from last time may still be drawing)
+    m_profileUsers.clear();
+    std::vector<AccountUidLike> uids;
+    for (User& u : listUsers()) {
+        ProfileUser p;
+        p.uid = u.uid;
+        p.name = u.name;
+        auto tex = std::make_unique<nxui::Texture>();
+        if (!u.picture.empty() && tex->loadFromMemory(app().gpu(), app().renderer(), u.picture.data(), u.picture.size(), 96))
+            p.pic = std::move(tex);
+        if (u.uid.uid[0] == m_user.uid[0] && u.uid.uid[1] == m_user.uid[1]) m_profileName = u.name;
+        uids.push_back(u.uid);
+        m_profileUsers.push_back(std::move(p));
+    }
+#ifdef SWITCHU_MENU
+    if (!m_profileCodesJob.valid()) // every account's friend code, read on a thread
+        m_profileCodesJob = std::async(std::launch::async, [uids]() {
+            offScreenCore();
+            std::vector<std::string> codes;
+            for (const AccountUidLike& id : uids) {
+                AccountUid uid{};
+                uid.uid[0] = id.uid[0];
+                uid.uid[1] = id.uid[1];
+                codes.push_back(loadFriendCode(uid));
+            }
+            threadDone();
+            return codes;
+        });
+#endif
+    m_profileSeconds = m_profileTopSeconds = 0;
+    m_profilePlayed = 0;
+    m_profileTop.clear();
+    for (const Game& g : m_pages[kGames]) {
+        if (!g.path.empty() || !g.action.empty() || g.homebrew) continue;
+        m_profileSeconds += g.playSeconds;
+        if (g.playSeconds > 0) ++m_profilePlayed;
+        if (g.playSeconds > m_profileTopSeconds) {
+            m_profileTopSeconds = g.playSeconds;
+            m_profileTop = g.name;
+        }
+    }
+    // Medals as the Achievements screen counts them; the shelf: the best ones, newest first.
+    const ach::Earned earned = ach::load();
+    m_profilePoints = 0;
+    for (int& n : m_profileMedals) n = 0;
+    m_shelf.clear();
+    for (const auto& [k, when] : earned.when) {
+        const size_t space = k.find(' ');
+        if (space == std::string::npos) continue;
+        const std::string id = k.substr(space + 1);
+        const ach::Milestone* m = ach::milestone(id.c_str());
+        if (!m && id.rfind("p.", 0) != 0) continue;
+        const int tier = m ? static_cast<int>(m->tier) : 1;
+        m_profilePoints += ach::tierPoints(static_cast<ach::Tier>(tier));
+        ++m_profileMedals[std::clamp(tier, 0, 2)];
+        if (m) m_shelf.push_back({tr(m->name), tier, static_cast<long long>(when)});
+    }
+    std::sort(m_shelf.begin(), m_shelf.end(), [](const ShelfMedal& a, const ShelfMedal& b) {
+        return a.tier != b.tier ? a.tier > b.tier : a.when > b.when;
+    });
+    if (m_shelf.size() > 6) m_shelf.resize(6);
+    m_profileRow = 0;
+    m_profileUser = 0;
+    for (size_t i = 0; i < m_profileUsers.size(); ++i)
+        if (m_profileUsers[i].uid.uid[0] == m_user.uid[0] && m_profileUsers[i].uid.uid[1] == m_user.uid[1]) m_profileUser = static_cast<int>(i);
+    m_profileSel = 0;
+    if (!m_profileOpen) {
+        m_profileIn = m_settings.motion ? 0.f : 1.f;
+        m_audio.play("show_modal");
+    }
+    m_profileOpen = true;
+}
+
+int CardsActivity::profileButtons() const {
+#ifdef SWITCHU_MENU
+    return 3; // Achievements, Add a friend, Manage users
+#else
+    return 2;
+#endif
+}
+
+void CardsActivity::profileButton(int i) {
+#ifndef SWITCHU_MENU
+    if (i >= 1) ++i; // (no Add a friend)
+#endif
+    m_profileOpen = false;
+    m_audio.play("activation");
+    if (i == 0) {
+        openTrophies();
+    } else if (i == 1) {
+#ifdef SWITCHU_MENU
+        openSocial();
+        if (m_social) m_social->showAddFriend();
+#endif
+    } else {
+        openUsers(); // (adding and removing users)
+    }
+}
+
+// An account: games start as it from now on.
+void CardsActivity::profileAccount(int i) {
+    if (i < 0 || i >= static_cast<int>(m_profileUsers.size())) return;
+    const ProfileUser& p = m_profileUsers[(size_t)i];
+    if (p.uid.uid[0] == m_user.uid[0] && p.uid.uid[1] == m_user.uid[1]) return;
+    setUser(p.uid);
+    m_audio.play("toggle_on");
+    say(trf("Games start as {user} now.", {p.name}));
+    m_profileName = p.name;
+}
+
+void CardsActivity::updateProfile() {
+    auto& in = app().input();
+    using B = nxui::Button;
+    m_profileIn = std::min(1.f, m_profileIn + 0.08f);
+    if (in.isDown(B::B) || in.isDown(B::Plus)) {
+        m_profileOpen = false;
+        m_audio.play("hide_modal");
+        return;
+    }
+    const bool accounts = !m_profileUsers.empty();
+    if ((in.isDown(B::DUp) || in.isDown(B::LStickU)) && m_profileRow == 1 && accounts) {
+        m_profileRow = 0;
+        m_audio.play("navigation");
+    }
+    if ((in.isDown(B::DDown) || in.isDown(B::LStickD)) && m_profileRow == 0) {
+        m_profileRow = 1;
+        m_audio.play("navigation");
+    }
+    if (!accounts) m_profileRow = 1;
+    int& at = m_profileRow == 0 ? m_profileUser : m_profileSel;
+    const int n = m_profileRow == 0 ? static_cast<int>(m_profileUsers.size()) : profileButtons();
+    if ((in.isDown(B::DLeft) || in.isDown(B::LStickL)) && at > 0) {
+        --at;
+        m_audio.play("navigation");
+    }
+    if ((in.isDown(B::DRight) || in.isDown(B::LStickR)) && at < n - 1) {
+        ++at;
+        m_audio.play("navigation");
+    }
+    if (in.isDown(B::A)) {
+        if (m_profileRow == 0) profileAccount(m_profileUser);
+        else profileButton(m_profileSel);
+    }
+}
+
+void CardsActivity::drawProfile(nxui::Renderer& r) {
+    if (!m_profileOpen) return;
+#ifdef SWITCHU_MENU
+    if (m_profileCodesJob.valid() && m_profileCodesJob.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        const std::vector<std::string> codes = m_profileCodesJob.get();
+        for (size_t i = 0; i < codes.size() && i < m_profileUsers.size(); ++i) m_profileUsers[i].code = codes[i];
+        m_profileCodesRead = true;
+    }
+#endif
+    const float a = easeOut(m_profileIn);
+    const bool md = m3();
+    const nxui::Color ink = md ? m_m3.onSurface : kWhite, quiet = md ? m_m3.onSurfaceVar : kMuted;
+    const nxui::Color hue = md ? m_m3.primary : accent();
+    const nxui::Color tile = md ? m_m3.surfaceHigh : nxui::Color(1.f, 1.f, 1.f, 0.07f);
+    const float ring = 0.8f + 0.2f * std::sin(m_decoTime * 5.f), spin = m_settings.motion ? m_decoTime * 0.25f : 0.f;
+    auto medalColour = [](int tier) {
+        return tier == 2 ? nxui::Color(1.f, 0.80f, 0.27f, 1.f) : tier == 1 ? nxui::Color(0.78f, 0.81f, 0.86f, 1.f)
+                                                                        : nxui::Color(0.84f, 0.54f, 0.30f, 1.f);
+    };
+    r.drawRect({0.f, 0.f, 1280.f, 720.f}, nxui::Color(0.f, 0.f, 0.f, 0.5f * a));
+    const nxui::Rect box = scaled(kProfileBox, 0.95f + 0.05f * a);
+    const float dy = box.y - kProfileBox.y;
+    frost(r, box, md ? 44.f : 34.f, nxui::Color(0.08f, 0.09f, 0.13f, 0.92f * a));
+    if (!md) r.drawRoundedRectOutline(box, nxui::Color(1.f, 1.f, 1.f, 0.16f * a), 34.f, 1.5f);
+    const float x0 = kProfileBox.x + 50.f, y0 = kProfileBox.y + dy;
+
+    // You: your picture in a turning frame, your name, friend code and level.
+    const float ax = x0 + 76.f, ay = y0 + 108.f;
+    if (md) drawBumpy(r, ax, ay, 84.f, 10, 0.06f, m_m3.primary.withAlpha(a), spin);
+    else r.drawCircle({ax, ay}, 82.f, accent(0.9f * a), 64);
+    if (m_avatar && m_avatar->valid()) r.drawTextureRounded(m_avatar.get(), {ax - 72.f, ay - 72.f, 144.f, 144.f}, 72.f, kWhite.withAlpha(a));
+    else r.drawCircle({ax, ay}, 72.f, tile.withAlpha(tile.a * a), 64);
+    r.drawCircle({ax + 53.f, ay + 53.f}, 14.f, (md ? m_m3.surfaceC : nxui::Color(0.08f, 0.09f, 0.13f, 1.f)).withAlpha(a), 24);
+    r.drawCircle({ax + 53.f, ay + 53.f}, 10.f, (m_online ? kGreen : nxui::Color(0.6f, 0.62f, 0.66f, 1.f)).withAlpha(a), 24);
+    const float tx = ax + 114.f;
+    nxui::Font& big = md && m_headFont ? m_fHead : m_fTitle;
+    const std::string name = m_profileName.empty() ? tr("You") : m_profileName;
+    textMid(r, big, fit(big, name, 500.f), tx, ay - 44.f, ink.withAlpha(a));
+    std::string myCode;
+    for (const ProfileUser& p : m_profileUsers)
+        if (p.uid.uid[0] == m_user.uid[0] && p.uid.uid[1] == m_user.uid[1]) myCode = p.code;
+#ifdef SWITCHU_MENU
+    if (myCode.empty() && !m_profileCodesRead) myCode = tr("Reading...");
+#endif
+    if (!myCode.empty()) textMid(r, m_fBody, myCode, tx, ay - 6.f, quiet.withAlpha(a));
+    const int level = 1 + m_profilePoints / 100;
+    const std::string lv = trf("Level {n}", {std::to_string(level)}) + "  ·  " + trf("{n} points", {std::to_string(m_profilePoints)});
+    const nxui::Rect chip{tx, ay + 22.f, measured(m_fPill, lv).x + 36.f, 40.f};
+    if (md) softSurface(r, chip, 20.f, m_m3.primaryC, a);
+    else r.drawRoundedRect(chip, accent(0.85f * a), 20.f);
+    textMid(r, m_fPill, lv, chip.x + 18.f, chip.y + 20.f, (md ? m_m3.onPrimaryC : kWhite).withAlpha(a));
+    for (int t = 2, at = 0; t >= 0; --t, ++at) { // your medals: gold, silver, bronze
+        const float mx = kProfileBox.x + kProfileBox.width - 70.f - 84.f * static_cast<float>(at);
+        r.drawCircle({mx, ay - 20.f}, 24.f, medalColour(t).withAlpha(a), 40);
+        icon(r, "trophy", mx, ay - 20.f, 24.f, nxui::Color(0.1f, 0.08f, 0.05f, 0.85f * a));
+        const std::string n = std::to_string(m_profileMedals[t]);
+        textMid(r, m_fPill, n, mx - measured(m_fPill, n).x * 0.5f, ay + 22.f, ink.withAlpha(a));
+    }
+
+    // The shelf: your best medals.
+    float y = y0 + 232.f;
+    textMid(r, m_fBody, "Shelf", x0, y, hue.withAlpha(a), 0.95f);
+    const float sw = (kProfileBox.width - 100.f - 5.f * 12.f) / 6.f;
+    if (m_shelf.empty()) textMid(r, m_fBody, "Earn achievements to fill your shelf", x0, y + 54.f, quiet.withAlpha(a));
+    for (size_t i = 0; i < m_shelf.size(); ++i) {
+        const float in = m_settings.motion ? easeOutBack(m_profileIn * 1.6f - 0.08f * static_cast<float>(i)) : 1.f;
+        const nxui::Rect t{x0 + (sw + 12.f) * static_cast<float>(i), y + 20.f + 16.f * (1.f - in), sw, 100.f};
+        r.drawRoundedRect(t, tile.withAlpha(tile.a * a), 20.f);
+        const ShelfMedal& s = m_shelf[i];
+        r.drawCircle({t.x + t.width * 0.5f, t.y + 36.f}, 22.f, medalColour(s.tier).withAlpha(a), 40);
+        icon(r, "trophy", t.x + t.width * 0.5f, t.y + 36.f, 22.f, nxui::Color(0.1f, 0.08f, 0.05f, 0.85f * a));
+        const std::string label = fit(m_fBody, s.name, sw - 14.f, 0.85f);
+        textMid(r, m_fBody, label, t.x + (t.width - measured(m_fBody, label).x * 0.85f) * 0.5f, t.y + 78.f, ink.withAlpha(a), 0.85f);
+    }
+
+    // Your play.
+    y = y0 + 372.f;
+    const float stw = (kProfileBox.width - 100.f - 2.f * 12.f) / 3.f;
+    const std::string facts[3][2] = {
+        {"Played", playTime(m_profileSeconds)},
+        {"Games", std::to_string(m_profilePlayed)},
+        {"Most played", m_profileTop.empty() ? std::string("-") : m_profileTop + "  " + playTime(m_profileTopSeconds)},
+    };
+    for (int i = 0; i < 3; ++i) {
+        const nxui::Rect t{x0 + (stw + 12.f) * static_cast<float>(i), y, stw, 76.f};
+        r.drawRoundedRect(t, tile.withAlpha(tile.a * a), 20.f);
+        textMid(r, m_fBody, facts[i][0], t.x + 18.f, t.y + 22.f, quiet.withAlpha(a), 0.9f);
+        textMid(r, m_fLabel, fit(m_fLabel, facts[i][1], t.width - 36.f), t.x + 18.f, t.y + 52.f, ink.withAlpha(a));
+    }
+
+    // The console's accounts: picture, name, friend code; the one playing filled.
+    textMid(r, m_fBody, "Accounts", x0, y0 + 474.f, hue.withAlpha(a), 0.95f);
+    const int users = static_cast<int>(m_profileUsers.size());
+    for (int i = 0; i < users; ++i) {
+        const ProfileUser& p = m_profileUsers[(size_t)i];
+        nxui::Rect t = profileAccountRect(i, users);
+        t.y += dy;
+        const bool playing = p.uid.uid[0] == m_user.uid[0] && p.uid.uid[1] == m_user.uid[1];
+        if (playing) {
+            if (md) softSurface(r, t, 22.f, m_m3.primaryC, a);
+            else r.drawRoundedRect(t, accent(0.5f * a), 22.f);
+        } else {
+            r.drawRoundedRect(t, tile.withAlpha(tile.a * a), 22.f);
+        }
+        if (m_profileRow == 0 && i == m_profileUser)
+            r.drawRoundedRectOutline({t.x - 3.f, t.y - 3.f, t.width + 6.f, t.height + 6.f}, hue.withAlpha(ring * a), 25.f, 3.f);
+        const float px = t.x + 34.f, py = t.y + t.height * 0.5f;
+        if (p.pic && p.pic->valid()) r.drawTextureRounded(p.pic.get(), {px - 23.f, py - 23.f, 46.f, 46.f}, 23.f, kWhite.withAlpha(a));
+        else r.drawCircle({px, py}, 23.f, (md ? m_m3.secondaryC : nxui::Color(1.f, 1.f, 1.f, 0.15f)).withAlpha(a), 40);
+        const nxui::Color pink = playing && md ? m_m3.onPrimaryC : ink, pquiet = playing && md ? m_m3.onPrimaryC : quiet;
+        const float room = t.width - 76.f;
+        textMid(r, m_fPill, fit(m_fPill, p.name, room, 0.95f), px + 32.f, py - 12.f, pink.withAlpha(a), 0.95f);
+        std::string code = p.code;
+#ifdef SWITCHU_MENU
+        if (code.empty()) code = m_profileCodesRead ? tr("No friend code") : tr("Reading...");
+#endif
+        if (!code.empty()) { // the whole code, a little smaller when the card is narrow (not cut off)
+            const float cs = std::clamp(room / std::max(1.f, measured(m_fBody, code).x), 0.55f, 0.8f);
+            textMid(r, m_fBody, fit(m_fBody, code, room, cs), px + 32.f, py + 14.f, pquiet.withAlpha(0.9f * a), cs);
+        }
+    }
+
+    // What to do from here.
+#ifdef SWITCHU_MENU
+    static const char* const kButtons[] = {"Achievements", "Add a friend", "Manage users"};
+    static const char* const kGlyphs[] = {"trophy", "friends", "gear"};
+#else
+    static const char* const kButtons[] = {"Achievements", "Manage users"};
+    static const char* const kGlyphs[] = {"trophy", "gear"};
+#endif
+    for (int i = 0; i < profileButtons(); ++i) {
+        nxui::Rect b = profileButtonRect(i, profileButtons());
+        b.y += dy;
+        const bool on = m_profileRow == 1 && i == m_profileSel;
+        if (md) softSurface(r, b, 25.f, on ? m_m3.primaryC : m_m3.secondaryC, a);
+        else r.drawRoundedRect(b, on ? accent(0.85f * a) : nxui::Color(1.f, 1.f, 1.f, 0.10f * a), 25.f);
+        if (on) r.drawRoundedRectOutline({b.x - 3.f, b.y - 3.f, b.width + 6.f, b.height + 6.f}, hue.withAlpha(ring * a), 28.f, 3.f);
+        const nxui::Color ink2 = md ? (on ? m_m3.onPrimaryC : m_m3.onSecondaryC) : kWhite;
+        const std::string label = kButtons[i];
+        const float lw = 30.f + measured(m_fPill, label).x;
+        icon(r, kGlyphs[i], b.x + (b.width - lw) * 0.5f + 12.f, b.y + 25.f, 22.f, ink2.withAlpha(a));
+        textMid(r, m_fPill, label, b.x + (b.width - lw) * 0.5f + 30.f, b.y + 25.f, ink2.withAlpha(a));
+    }
+}
+
+// Y: a game, an app or homebrew, by name, on any page; A on one goes to its card.
+void CardsActivity::openSearch() {
+    askText("Search", "A game, an app or homebrew", "", 40, [this](const std::string& text) {
+        const std::string q = lower(text);
+        if (q.empty()) return;
+        std::vector<MenuItem> items;
+        std::set<std::uint64_t> seen;
+        for (int p = 0; p < pageCount() && items.size() < 40; ++p) {
+            const int page = m_settings.pageOrder[(size_t)p];
+            if (pageHidden(page)) continue;
+            for (const Game& g : m_pages[page]) {
+                if (lower(g.name).find(q) == std::string::npos || !seen.insert(g.id).second) continue;
+                MenuItem row = action(g.name, [this, id = g.id]() {
+                    selectById(id);
+                    m_zone = Zone::Cards;
+                    m_audio.play("activation");
+                });
+                const std::string where = pageName(page);
+                row.value = [where]() { return where; };
+                items.push_back(std::move(row));
+                if (items.size() >= 40) break;
+            }
+        }
+        if (items.empty()) items.push_back(info("Nothing found", nullptr));
+        openMenu(trf("Search: {text}", {text}), std::move(items));
+    });
+}
+
+// ---------------------------------------------------------------- Achievements (medals, points, your level)
+
+namespace {
+// Bronze, silver and gold.
+nxui::Color tierColour(int tier) {
+    return tier >= 2 ? nxui::Color(1.f, 0.80f, 0.27f, 1.f) : tier == 1 ? nxui::Color(0.78f, 0.81f, 0.86f, 1.f)
+                     : nxui::Color(0.84f, 0.54f, 0.30f, 1.f);
+}
+constexpr int kPointsPerLevel = 100;
+const nxui::Rect kTrophyBox{120.f, 52.f, 1040.f, 616.f};
+constexpr float kTrophyTop = 212.f, kTrophyBottom = 612.f, kTrophyRowH = 72.f, kTrophyHeadH = 44.f;
+} // namespace
+
+// The Achievements screen: your level and medals, then every achievement across your games and the
+// chosen game's own, each with its medal and how far along it is.
+void CardsActivity::openTrophies() {
+    namespace ach = switchu::achievements;
+    const ach::Earned earned = ach::load();
+    for (auto& tab : m_trophyTabs) tab.clear();
+    m_trophyPoints = 0;
+    for (int& n : m_trophyMedals) n = 0;
+    for (const auto& [k, when] : earned.when) { // everything earned: its medal and points
+        const size_t space = k.find(' ');
+        if (space == std::string::npos) continue;
+        const std::string id = k.substr(space + 1);
+        int tier = 1; // (a game's own: silver)
+        if (const ach::Milestone* m = ach::milestone(id.c_str())) tier = static_cast<int>(m->tier);
+        else if (id.rfind("p.", 0) != 0) continue;
+        m_trophyPoints += ach::tierPoints(static_cast<ach::Tier>(tier));
+        ++m_trophyMedals[std::clamp(tier, 0, 2)];
+    }
+    std::uint32_t installed = 0;
+    for (const Game& g : m_pages[kGames]) installed += g.path.empty() && g.action.empty() && !g.homebrew ? 1 : 0;
+    auto row = [&](std::vector<TrophyRow>& tab, const ach::Milestone& m, const ach::Facts& f, bool done) {
+        TrophyRow t;
+        t.name = tr(m.name);
+        t.about = tr(m.about);
+        t.tier = static_cast<int>(m.tier);
+        t.done = done;
+        t.progress = done ? 1.f : ach::progress(m, f);
+        t.status = achievementStatus(m, f, done);
+        tab.push_back(std::move(t));
+    };
+    // This game: its own (its pack) and its milestones. All games: the ones across every game.
+    m_trophyGame.clear();
+    const Game* g = current();
+    if (g && g->path.empty() && g->action.empty() && !g->homebrew) {
+        m_trophyGame = g->name;
+        const switchu::packs::Pack pack = switchu::packs::load(g->id);
+        for (const switchu::packs::Achievement& p : pack.list) {
+            TrophyRow t;
+            t.name = p.name;
+            t.about = p.about;
+            t.tier = 1;
+            t.done = earned.when.count(ach::key(g->id, ("p." + p.id).c_str())) != 0;
+            t.progress = t.done ? 1.f : 0.f;
+            t.status = tr(t.done ? "Earned" : "Locked");
+            m_trophyTabs[0].push_back(std::move(t));
+        }
+        const ach::Facts play{g->playSeconds};
+        for (const ach::Milestone& m : ach::kPerGame)
+            if (hasPerfect(m, pack)) row(m_trophyTabs[0], m, play, earned.when.count(ach::key(g->id, m.id)) || ach::progress(m, play) >= 1.f);
+    }
+    const ach::Facts all{earned.totalSeconds, earned.gamesPlayed, installed, ach::earnedFromPacks(earned)};
+    for (const ach::Milestone& m : ach::kOverall)
+        row(m_trophyTabs[1], m, all, earned.when.count(ach::overallKey(m.id)) || ach::progress(m, all) >= 1.f);
+    m_trophyTabs[2].clear();
+    m_trophyGamesBuilt = false;
+    m_trophyTab = m_trophyGame.empty() ? 1 : 0;
+    m_trophySel = 0;
+    m_trophyScroll = 0.f;
+    m_trophyOpen = true;
+    m_trophyIn = m_settings.motion ? 0.f : 1.f;
+    m_audio.play("show_modal");
+}
+
+// Achievements > Each game: every installed game with achievements, how many of them are earned (a
+// bar each, and the points they brought), the most complete first.
+void CardsActivity::buildTrophyGames() {
+    namespace ach = switchu::achievements;
+    m_trophyGamesBuilt = true;
+    std::vector<TrophyRow>& tab = m_trophyTabs[2];
+    tab.clear();
+    const ach::Earned earned = ach::load();
+    for (const Game& g : m_pages[kGames]) {
+        if (!g.path.empty() || !g.action.empty() || g.homebrew) continue;
+        const switchu::packs::Pack pack = switchu::packs::load(g.id);
+        int done = 0, total = 0, points = 0;
+        for (const switchu::packs::Achievement& p : pack.list) {
+            ++total;
+            if (earned.when.count(ach::key(g.id, ("p." + p.id).c_str()))) {
+                ++done;
+                points += ach::tierPoints(static_cast<ach::Tier>(1)); // (a game's own: silver)
+            }
+        }
+        const ach::Facts play{g.playSeconds};
+        for (const ach::Milestone& m : ach::kPerGame) {
+            if (!hasPerfect(m, pack)) continue;
+            ++total;
+            if (earned.when.count(ach::key(g.id, m.id)) || ach::progress(m, play) >= 1.f) {
+                ++done;
+                points += ach::tierPoints(m.tier);
+            }
+        }
+        if (!total) continue;
+        TrophyRow t;
+        t.game = true;
+        t.name = g.name;
+        t.about = trf("{n} of {total} earned", {std::to_string(done), std::to_string(total)});
+        t.done = done == total;
+        t.tier = t.done ? 2 : done ? 1 : 0;
+        t.progress = static_cast<float>(done) / static_cast<float>(total);
+        t.status = std::to_string(static_cast<int>(std::lround(t.progress * 100.f))) + "%";
+        t.points = points;
+        tab.push_back(std::move(t));
+    }
+    std::stable_sort(tab.begin(), tab.end(), [](const TrophyRow& a, const TrophyRow& b) {
+        return a.progress != b.progress ? a.progress > b.progress : a.name < b.name;
+    });
+}
+
+void CardsActivity::updateTrophies() {
+    auto& in = app().input();
+    using B = nxui::Button;
+    m_trophyIn = std::min(1.f, m_trophyIn + 0.08f);
+    if (in.isDown(B::B) || in.isDown(B::Plus)) {
+        m_trophyOpen = false;
+        m_audio.play("hide_modal");
+        return;
+    }
+    // L / R: this game (when there's one), all games, each game.
+    if (in.isDown(B::L) || in.isDown(B::R) || in.isDown(B::ZL) || in.isDown(B::ZR)) {
+        const int first = m_trophyGame.empty() ? 1 : 0;
+        int t = m_trophyTab + (in.isDown(B::R) || in.isDown(B::ZR) ? 1 : -1);
+        if (t > 2) t = first;
+        if (t < first) t = 2;
+        m_trophyTab = t;
+        if (t == 2 && !m_trophyGamesBuilt) buildTrophyGames();
+        m_trophySel = 0;
+        m_trophyScroll = 0.f;
+        m_audio.play("tab_transition");
+    }
+    // The grid: two across.
+    const int n = static_cast<int>(m_trophyTabs[m_trophyTab].size());
+    int next = m_trophySel;
+    if (in.isDown(B::DLeft) || in.isDown(B::LStickL)) next -= 1;
+    if (in.isDown(B::DRight) || in.isDown(B::LStickR)) next += 1;
+    if (in.isDown(B::DUp) || in.isDown(B::LStickU)) next -= 2;
+    if (in.isDown(B::DDown) || in.isDown(B::LStickD)) next += 2;
+    next = std::clamp(next, 0, std::max(0, n - 1));
+    if (next != m_trophySel) {
+        m_trophySel = next;
+        m_audio.play("navigation");
+    }
+}
+
+void CardsActivity::drawTrophies(nxui::Renderer& r) {
+    if (!m_trophyOpen) return;
+    const float a = easeOut(m_trophyIn);
+    const bool md = m3();
+    const nxui::Color ink = md ? m_m3.onSurface : kWhite, quiet = md ? m_m3.onSurfaceVar : kMuted;
+    const nxui::Color hue = md ? m_m3.primary : accent();
+    const nxui::Color tile = md ? m_m3.surfaceHigh : nxui::Color(1.f, 1.f, 1.f, 0.07f);
+    const nxui::Color track = md ? m_m3.secondaryC : nxui::Color(1.f, 1.f, 1.f, 0.14f);
+    const float ring = 0.8f + 0.2f * std::sin(m_decoTime * 5.f), spin = m_settings.motion ? m_decoTime * 0.3f : 0.f;
+    r.drawRect({0.f, 0.f, 1280.f, 720.f}, nxui::Color(0.f, 0.f, 0.f, 0.5f * a));
+    const nxui::Rect box = scaled(kTrophyBox, 0.95f + 0.05f * a);
+    const float dy = box.y - kTrophyBox.y;
+    frost(r, box, md ? 44.f : 34.f, nxui::Color(0.08f, 0.09f, 0.13f, 0.92f * a));
+    if (!md) r.drawRoundedRectOutline(box, nxui::Color(1.f, 1.f, 1.f, 0.16f * a), 34.f, 1.5f);
+    const float x0 = kTrophyBox.x + 44.f, y0 = kTrophyBox.y + dy;
+
+    // Your level: a medal with a ring that fills towards the next one.
+    const int level = 1 + m_trophyPoints / kPointsPerLevel, into = m_trophyPoints % kPointsPerLevel;
+    const float fill = static_cast<float>(into) / kPointsPerLevel * clamp01(m_trophyIn * 1.4f);
+    const float cx = x0 + 60.f, cy = y0 + 84.f;
+    r.drawRoundedRectOutline({cx - 60.f, cy - 60.f, 120.f, 120.f}, track.withAlpha(track.a * a), 60.f, 7.f);
+    constexpr int kSteps = 72;
+    for (int i = 0; i < kSteps && static_cast<float>(i) / kSteps < fill; ++i) { // the ring, from the top round
+        const float t0 = 6.28318f * static_cast<float>(i) / kSteps, t1 = 6.28318f * static_cast<float>(i + 1) / kSteps;
+        auto at = [&](float t, float rad) { return nxui::Vec2{cx + rad * std::sin(t), cy - rad * std::cos(t)}; };
+        r.drawTriangle(at(t0, 53.f), at(t0, 60.f), at(t1, 60.f), hue.withAlpha(a));
+        r.drawTriangle(at(t0, 53.f), at(t1, 60.f), at(t1, 53.f), hue.withAlpha(a));
+    }
+    if (md) drawBumpy(r, cx, cy, 44.f, 9, 0.07f, m_m3.primaryC.withAlpha(a), spin);
+    else r.drawCircle({cx, cy}, 44.f, accent(0.9f * a), 56);
+    const std::string lv = std::to_string(level);
+    nxui::Font& big = md && m_headFont ? m_fHead : m_fTitle;
+    textMid(r, big, lv, cx - measured(big, lv).x * 0.5f, cy, (md ? m_m3.onPrimaryC : kWhite).withAlpha(a));
+    const float tx = cx + 92.f;
+    textMid(r, m_fTitle, trf("Level {n}", {std::to_string(level)}), tx, cy - 24.f, ink.withAlpha(a));
+    textMid(r, m_fBody, trf("{n} points", {std::to_string(m_trophyPoints)}) + "    "
+                            + trf("{n} to level {level}", {std::to_string(kPointsPerLevel - into), std::to_string(level + 1)}),
+            tx, cy + 12.f, quiet.withAlpha(a));
+    for (int t = 2, at = 0; t >= 0; --t, ++at) { // gold, silver, bronze
+        const float mx = kTrophyBox.x + kTrophyBox.width - 76.f - 104.f * static_cast<float>(at);
+        const nxui::Rect pill{mx - 44.f, cy - 26.f, 88.f, 52.f};
+        r.drawRoundedRect(pill, tile.withAlpha(tile.a * a), 26.f);
+        r.drawCircle({pill.x + 26.f, cy}, 18.f, tierColour(t).withAlpha(a), 32);
+        icon(r, "trophy", pill.x + 26.f, cy, 20.f, nxui::Color(0.1f, 0.08f, 0.05f, 0.85f * a));
+        textMid(r, m_fPill, std::to_string(m_trophyMedals[t]), pill.x + 52.f, cy, ink.withAlpha(a));
+    }
+
+    // The tabs: this game, all games.
+    const float tabY = y0 + 164.f;
+    float tabX = x0;
+    for (int i = m_trophyGame.empty() ? 1 : 0; i < 3; ++i) {
+        const std::string label = i == 0 ? fit(m_fPill, m_trophyGame, 260.f) : tr(i == 1 ? "All games" : "Each game");
+        const nxui::Rect chip{tabX, tabY, measured(m_fPill, label).x + 40.f, 40.f};
+        const bool on = i == m_trophyTab;
+        if (on) {
+            if (md) softSurface(r, chip, 20.f, m_m3.primaryC, a);
+            else r.drawRoundedRect(chip, accent(0.85f * a), 20.f);
+        } else {
+            r.drawRoundedRect(chip, tile.withAlpha(tile.a * a), 20.f);
+        }
+        textMid(r, m_fPill, label, chip.x + 20.f, chip.y + 20.f, (on ? (md ? m_m3.onPrimaryC : kWhite) : quiet).withAlpha(a));
+        tabX += chip.width + 10.f;
+    }
+    textMid(r, m_fBody, "L R", tabX + 6.f, tabY + 20.f, quiet.withAlpha(0.7f * a), 0.85f);
+    if (m_trophyTab < 2 && !m_trophyTabs[m_trophyTab].empty()) { // this tab (+ > Achievements: the game's): how much is done
+        const auto& tabList = m_trophyTabs[m_trophyTab];
+        const int got = static_cast<int>(std::count_if(tabList.begin(), tabList.end(), [](const TrophyRow& t) { return t.done; }));
+        const int pct = static_cast<int>(std::lround(100.f * static_cast<float>(got) / static_cast<float>(tabList.size())));
+        const std::string sum = std::to_string(pct) + "%  ·  " + trf("{n} of {total} earned", {std::to_string(got), std::to_string(tabList.size())});
+        const float right = kTrophyBox.x + kTrophyBox.width - 44.f, sw = measured(m_fBody, sum).x * 0.85f;
+        const nxui::Rect sb{right - 170.f, tabY + 28.f, 170.f, 8.f};
+        if (sb.x - 10.f > tabX + 40.f) {
+            textMid(r, m_fBody, sum, right - sw, tabY + 10.f, quiet.withAlpha(a), 0.85f);
+            r.drawRoundedRect(sb, track.withAlpha(track.a * a), 4.f);
+            if (got) r.drawRoundedRect({sb.x, sb.y, std::max(8.f, sb.width * got / static_cast<float>(tabList.size())), sb.height},
+                                       hue.withAlpha(a), 4.f);
+        }
+    }
+
+    // The grid: two across, scrolled to keep the chosen one in view.
+    const std::vector<TrophyRow>& list = m_trophyTabs[m_trophyTab];
+    const float gx = x0, gy = y0 + 222.f, gw = (kTrophyBox.width - 88.f - 16.f) * 0.5f, gh = 100.f, gap = 14.f;
+    const float visible = kTrophyBox.y + kTrophyBox.height - 66.f + dy - gy;
+    const float chosenTop = static_cast<float>(m_trophySel / 2) * (gh + gap);
+    const float rows = static_cast<float>((list.size() + 1) / 2);
+    const float want = std::clamp(chosenTop - visible * 0.5f + gh * 0.5f, 0.f, std::max(0.f, rows * (gh + gap) - gap - visible));
+    m_trophyScroll += (want - m_trophyScroll) * (m_settings.motion ? 0.25f : 1.f);
+    if (list.empty()) textMid(r, m_fBody, "Nothing to earn here yet", gx, gy + 30.f, quiet.withAlpha(a));
+    r.pushClipRect({gx - 8.f, gy - 8.f, kTrophyBox.width - 72.f, visible + 16.f});
+    for (size_t i = 0; i < list.size(); ++i) {
+        const TrophyRow& t = list[i];
+        const float in = m_settings.motion ? easeOut(m_trophyIn * 1.8f - 0.04f * static_cast<float>(i)) : 1.f;
+        const nxui::Rect cell{gx + static_cast<float>(i % 2) * (gw + 16.f), gy + static_cast<float>(i / 2) * (gh + gap) - m_trophyScroll
+                                                                                  + 20.f * (1.f - in), gw, gh};
+        if (cell.y + cell.height < gy - 10.f || cell.y > gy + visible + 10.f) continue;
+        const float ca = a * in;
+        const nxui::Color medal = tierColour(t.tier);
+        // Earned: tinted in its medal's colour.
+        const nxui::Color earnedTint = md ? nxui::Color(tile.r + (medal.r - tile.r) * 0.16f, tile.g + (medal.g - tile.g) * 0.16f,
+                                                        tile.b + (medal.b - tile.b) * 0.16f, 1.f)
+                                          : medal.withAlpha(0.2f);
+        r.drawRoundedRect(cell, (t.done ? earnedTint : tile).withAlpha((t.done ? earnedTint.a : tile.a) * ca), 22.f);
+        if (static_cast<int>(i) == m_trophySel) // a line right round it
+            r.drawRoundedRectOutline({cell.x - 3.f, cell.y - 3.f, cell.width + 6.f, cell.height + 6.f}, hue.withAlpha(ring * ca), 25.f, 3.f);
+        const float mx = cell.x + 44.f, my = cell.y + 42.f;
+        if (t.done) {
+            r.drawCircle({mx, my}, 26.f, medal.withAlpha(ca), 40);
+            icon(r, "trophy", mx, my, 26.f, nxui::Color(0.1f, 0.08f, 0.05f, 0.9f * ca));
+        } else {
+            r.drawRoundedRectOutline({mx - 26.f, my - 26.f, 52.f, 52.f}, medal.withAlpha(0.55f * ca), 26.f, 2.5f);
+            icon(r, "trophy", mx, my, 24.f, quiet.withAlpha(0.6f * ca));
+        }
+        const int worth = t.points > 0 || t.game ? t.points : switchu::achievements::tierPoints(static_cast<switchu::achievements::Tier>(t.tier));
+        const std::string pts = "+" + std::to_string(worth);
+        const float pw = measured(m_fPill, pts).x, room = cell.width - 96.f - pw - 20.f;
+        textMid(r, m_fPill, pts, cell.x + cell.width - 18.f - pw, cell.y + 26.f, (t.done ? medal : quiet).withAlpha(ca));
+        textMid(r, m_fPill, fit(m_fPill, t.name, room), cell.x + 84.f, cell.y + 26.f, ink.withAlpha(ca));
+        textMid(r, m_fBody, fit(m_fBody, t.about, cell.width - 102.f, 0.85f), cell.x + 84.f, cell.y + 52.f, quiet.withAlpha(ca), 0.85f);
+        // Along the bottom: how far along (full once earned), what that is on the right.
+        const nxui::Rect bar{cell.x + 84.f, cell.y + 76.f, cell.width - 84.f - 120.f, 8.f};
+        r.drawRoundedRect(bar, track.withAlpha(track.a * ca), 4.f);
+        if (t.progress > 0.f)
+            r.drawRoundedRect({bar.x, bar.y, std::max(8.f, bar.width * t.progress), bar.height}, (t.done ? medal : hue).withAlpha(ca), 4.f);
+        const std::string word = fit(m_fBody, t.status, 104.f, 0.85f);
+        textMid(r, m_fBody, word, cell.x + cell.width - 18.f - measured(m_fBody, word).x * 0.85f, bar.y + 4.f, quiet.withAlpha(ca), 0.85f);
+    }
+    r.popClipRect();
+    drawHints(r, kTrophyBox.x + kTrophyBox.width - 30.f, kTrophyBox.y + kTrophyBox.height - 28.f + dy,
+              {{"L R", "Tabs"}, {"B", "Back"}}, a);
+}
+
+// An achievement just earned: its medal card drops in at the top with a shine and a sound, one
+// at a time, then goes back up.
+void CardsActivity::drawTrophyToast(nxui::Renderer& r) {
+    if (m_trophyToasts.empty() || m_locked || m_leaving) return;
+    if (m_trophyToastAt < 0.f) {
+        m_trophyToastAt = m_time;
+        m_audio.play("activation");
+    }
+    const float age = m_time - m_trophyToastAt;
+    if (age > 4.4f) {
+        m_trophyToasts.pop_front();
+        m_trophyToastAt = -1.f;
+        return;
+    }
+    const TrophyToast& t = m_trophyToasts.front();
+    const bool md = m3();
+    const float in = m_settings.motion ? easeOutBack(age / 0.5f) : 1.f, out = m_settings.motion ? easeIn((age - 3.9f) / 0.5f) : 0.f;
+    const nxui::Rect card{640.f - 270.f, -100.f + 124.f * in - 130.f * out, 540.f, 92.f};
+    const nxui::Color gold = tierColour(t.tier);
+    r.drawRoundedRect({card.x + 4.f, card.y + 10.f, card.width, card.height}, nxui::Color(0.f, 0.f, 0.f, 0.35f), 46.f);
+    if (md) softSurface(r, card, 46.f, m_m3.surfaceHigh, 1.f);
+    else {
+        frost(r, card, 46.f, nxui::Color(0.08f, 0.09f, 0.13f, 0.94f));
+        r.drawRoundedRectOutline(card, gold.withAlpha(0.6f), 46.f, 2.f);
+    }
+    // The medal, a shine sweeping across it.
+    const float mx = card.x + 50.f, my = card.y + card.height * 0.5f;
+    r.drawCircle({mx, my}, 30.f, gold, 48);
+    icon(r, "trophy", mx, my, 30.f, nxui::Color(0.1f, 0.08f, 0.05f, 0.9f));
+    const float sweep = clamp01((age - 0.4f) / 0.7f);
+    if (sweep > 0.f && sweep < 1.f) {
+        r.pushClipRect({mx - 30.f, my - 30.f, 60.f, 60.f});
+        const float x = mx - 60.f + 120.f * easeInOut(sweep);
+        const nxui::Color shine(1.f, 1.f, 1.f, 0.55f * std::sin(sweep * 3.14159f));
+        r.drawTriangle({x, my - 30.f}, {x + 14.f, my - 30.f}, {x - 16.f, my + 30.f}, shine);
+        r.drawTriangle({x + 14.f, my - 30.f}, {x - 2.f, my + 30.f}, {x - 16.f, my + 30.f}, shine);
+        r.popClipRect();
+    }
+    const nxui::Color ink = md ? m_m3.onSurface : kWhite, quiet = md ? m_m3.onSurfaceVar : kMuted;
+    const std::string pts = "+" + std::to_string(t.points);
+    const float pw = measured(m_fPill, pts).x, room = card.width - 100.f - pw - 40.f;
+    textMid(r, m_fBody, "Achievement unlocked", mx + 46.f, my - 22.f, gold, 0.9f);
+    textMid(r, m_fLabel, fit(m_fLabel, t.name, room), mx + 46.f, my + 2.f, ink);
+    if (!t.game.empty()) textMid(r, m_fBody, fit(m_fBody, t.game, room, 0.85f), mx + 46.f, my + 28.f, quiet, 0.85f);
+    textMid(r, m_fPill, pts, card.x + card.width - 30.f - pw, my, gold);
 }
 
 // + > Achievements: the game's own, its milestones and how far along each is, then the ones across every game.
@@ -5273,6 +6668,9 @@ void CardsActivity::pickChoice(int index) {
     if (m_pickWall == 3) { // the Album: that one, full screen
         m_galleryAt = m_galleryPage * kGalleryPage + index;
         m_galleryView = true;
+        const nxui::Rect tile = pickTile(index, 0.f, pickKind());
+        m_galleryFrom = {tile.x, tile.y, tile.width, tile.width * 9.f / 16.f}; // (its picture's part of the square)
+        m_galleryOpenAt = m_time;
         loadGalleryPicture();
         m_audio.play("activation");
         return;
@@ -5372,6 +6770,22 @@ void CardsActivity::updatePicker() {
     }
     if (m_galleryView) { // one full screen: left / right, use it, or delete it
         const int n = m_galleryAll ? static_cast<int>(m_galleryAll->size()) : 0;
+        if (m_video) { // a video playing: A pauses, left / right skip 10 s, B stops (and its end)
+            if (in.isDown(B::A)) m_video->togglePause();
+            if (in.isDown(B::DLeft) || in.isDown(B::LStickL)) m_video->skip(-10.f);
+            if (in.isDown(B::DRight) || in.isDown(B::LStickR)) m_video->skip(10.f);
+            if (in.isDown(B::B) || m_video->ended()) {
+                const bool failed = m_video->failed();
+                stopVideo();
+                m_audio.play("hide_modal");
+                if (failed) say("That video didn't play.");
+            }
+            return;
+        }
+        if (n > 0 && in.isDown(B::A) && (*m_galleryAll)[(size_t)m_galleryAt].video) {
+            startVideo();
+            return;
+        }
         int at = m_galleryAt;
         if (in.isDown(B::DLeft) || in.isDown(B::LStickL) || in.isDown(B::L)) at -= 1;
         if (in.isDown(B::DRight) || in.isDown(B::LStickR) || in.isDown(B::R)) at += 1;
@@ -5391,13 +6805,13 @@ void CardsActivity::updatePicker() {
                 return;
             }
             const bool lockScreen = in.isDown(B::X);
-            m_galleryView = false;
+            closeGalleryView();
             m_pickOpen = false;
             m_pickWall = 0;
             chooseWallpaper(path, lockScreen);
             if (!lockScreen) say("That's the background now.");
         } else if (in.isDown(B::B) || in.isDown(B::A)) {
-            m_galleryView = false;
+            closeGalleryView();
             m_audio.play("hide_modal");
         }
         return;
@@ -5473,7 +6887,7 @@ bool CardsActivity::pickerTouch() {
     if (!in.touchUp()) return in.isTouching();
     if (m_galleryAsk) return true;
     if (m_galleryView) { // a tap: back to the grid
-        m_galleryView = false;
+        closeGalleryView();
         m_audio.play("hide_modal");
         return true;
     }
@@ -5489,6 +6903,25 @@ bool CardsActivity::pickerTouch() {
         m_audio.play("hide_modal");
     }
     return true;
+}
+
+// Back from one picture: it shrinks into its square in the grid as the black fades.
+void CardsActivity::drawGalleryZoom(nxui::Renderer& r) {
+    const float t = (m_time - m_galleryCloseAt) / 0.3f;
+    if (m_galleryView || !m_pickOpen || t >= 1.f || !m_settings.motion) return;
+    const nxui::Texture* tex = m_galleryTex && m_galleryTex->valid() ? m_galleryTex.get() : nullptr;
+    if (!tex) return;
+    nxui::Rect to = m_galleryFrom;
+    const int local = m_galleryAt - m_galleryPage * kGalleryPage; // (where the one shown last is)
+    if (local >= 0 && local < static_cast<int>(m_pickChoices.size())) {
+        const nxui::Rect tile = pickTile(local, 0.f, pickKind());
+        to = {tile.x, tile.y, tile.width, tile.width * 9.f / 16.f};
+    }
+    const float e = easeOut(t);
+    const float tw = static_cast<float>(tex->width()), th = static_cast<float>(tex->height());
+    const float s = std::min(1280.f / tw, 720.f / th);
+    r.drawRect({0.f, 0.f, 1280.f, 720.f}, nxui::Color(0.f, 0.f, 0.f, 1.f - e));
+    r.drawTexture(tex, lerpRect({(1280.f - tw * s) * 0.5f, (720.f - th * s) * 0.5f, tw * s, th * s}, to, e), kWhite);
 }
 
 void CardsActivity::drawPicker(nxui::Renderer& r) {
@@ -5521,31 +6954,75 @@ void CardsActivity::drawPicker(nxui::Renderer& r) {
     if (m_galleryJob.valid() && m_galleryJob.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         Pixels px = m_galleryJob.get();
         auto tex = std::make_unique<nxui::Texture>();
-        if (!px.rgba.empty() && tex->loadFromPixels(app().gpu(), app().renderer(), px.rgba.data(), px.w, px.h))
+        if (!px.rgba.empty() && tex->loadFromPixels(app().gpu(), app().renderer(), px.rgba.data(), px.w, px.h)) {
             m_galleryTex = std::move(tex);
-        else m_galleryTex.reset();
-    }
-    if (m_galleryView) { // one, the whole screen
-        r.drawRect({0.f, 0.f, 1280.f, 720.f}, nxui::Color(0.f, 0.f, 0.f, 1.f));
-        if (m_galleryTex && m_galleryTex->valid()) {
-            const float tw = static_cast<float>(m_galleryTex->width()), th = static_cast<float>(m_galleryTex->height());
-            const float s = std::min(1280.f / tw, 720.f / th);
-            r.drawTexture(m_galleryTex.get(), {(1280.f - tw * s) * 0.5f, (720.f - th * s) * 0.5f, tw * s, th * s});
+            m_galleryTexAt = m_time;
+        } else {
+            m_galleryTex.reset();
         }
-        r.drawGradientRect({0.f, 620.f, 1280.f, 100.f}, nxui::Color(0.f, 0.f, 0.f, 0.f), nxui::Color(0.f, 0.f, 0.f, 0.7f));
+    }
+    if (m_galleryView) { // one, the whole screen: it grows out of its square in the grid
+        const float open = m_settings.motion ? easeOut((m_time - m_galleryOpenAt) / 0.35f) : 1.f;
+        r.drawRect({0.f, 0.f, 1280.f, 720.f}, nxui::Color(0.f, 0.f, 0.f, open));
+        auto placed = [&](const nxui::Texture* t) {
+            const float tw = static_cast<float>(t->width()), th = static_cast<float>(t->height());
+            const float s = std::min(1280.f / tw, 720.f / th);
+            return lerpRect(m_galleryFrom, {(1280.f - tw * s) * 0.5f, (720.f - th * s) * 0.5f, tw * s, th * s}, open);
+        };
+        const nxui::Texture* full = m_galleryTex && m_galleryTex->valid() ? m_galleryTex.get() : nullptr;
+        const float fullIn = full ? (m_settings.motion ? easeOut((m_time - m_galleryTexAt) / 0.25f) : 1.f) : 0.f;
+        const int local = m_galleryAt - m_galleryPage * kGalleryPage; // (its small one, from the grid, until then)
+        const nxui::Texture* small = local >= 0 && local < static_cast<int>(m_pickTex.size()) && m_pickTex[(size_t)local]
+                                         && m_pickTex[(size_t)local]->valid() ? m_pickTex[(size_t)local].get() : nullptr;
+        if (small && fullIn < 1.f) r.drawTexture(small, placed(small), kWhite);
+        if (full) r.drawTexture(full, placed(full), kWhite.withAlpha(fullIn));
+        if (m_video) { // a video playing: its newest frame over its picture (into the next of three textures)
+            int vw = 0, vh = 0;
+            if (m_video->takeFrame(m_videoPx, vw, vh) && vw > 0 && vh > 0) {
+                m_videoTexAt = (m_videoTexAt + 1) % 3;
+                auto& tex = m_videoTex[m_videoTexAt];
+                bool ok = false;
+                if (tex && tex->valid() && tex->width() == vw && tex->height() == vh) {
+                    ok = app().gpu().uploadTexture(tex->image(), m_videoPx.data(), static_cast<uint32_t>(m_videoPx.size()),
+                                                   static_cast<uint32_t>(vw), static_cast<uint32_t>(vh));
+                } else {
+                    tex = std::make_unique<nxui::Texture>();
+                    ok = tex->loadFromPixels(app().gpu(), app().renderer(), m_videoPx.data(), vw, vh);
+                }
+                if (!ok) tex.reset();
+            }
+            const nxui::Texture* vt = m_videoTexAt >= 0 && m_videoTex[m_videoTexAt] && m_videoTex[m_videoTexAt]->valid()
+                                          ? m_videoTex[m_videoTexAt].get() : nullptr;
+            if (vt) r.drawTexture(vt, placed(vt), kWhite);
+        }
+        r.drawGradientRect({0.f, 620.f, 1280.f, 100.f}, nxui::Color(0.f, 0.f, 0.f, 0.f), nxui::Color(0.f, 0.f, 0.f, 0.7f * open));
         const int n = m_galleryAll ? static_cast<int>(m_galleryAll->size()) : 0;
         const std::string where = trf("{n} of {total}", {std::to_string(m_galleryAt + 1), std::to_string(n)});
         const bool video = n > 0 && (*m_galleryAll)[(size_t)std::clamp(m_galleryAt, 0, n - 1)].video;
-        const std::string hint = video ? "Left / Right more    - Delete    B Back"
+        const std::string hint = video ? (m_video ? "A Pause    < > 10 s    B Stop" : "A Play    Left / Right more    - Delete    B Back")
                                        : "Left / Right more    Y Background    X Lock screen    - Delete    B Back";
-        if (video) { // (its picture: there's no player here)
+        if (video && m_video) { // playing: how far, as a bar and the time
+            const float dur = std::max(0.1f, m_video->duration()), at = std::clamp(m_video->position(), 0.f, dur);
+            const nxui::Rect bar{40.f, 646.f, 1200.f, 6.f};
+            r.drawRoundedRect(bar, nxui::Color(1.f, 1.f, 1.f, 0.25f), 3.f);
+            r.drawRoundedRect({bar.x, bar.y, std::max(6.f, bar.width * at / dur), bar.height}, accent(), 3.f);
+            auto clockText = [](float s) {
+                char b[16];
+                std::snprintf(b, sizeof(b), "%d:%02d", static_cast<int>(s) / 60, static_cast<int>(s) % 60);
+                return std::string(b);
+            };
+            const std::string t = clockText(at) + " / " + clockText(dur);
+            textMid(r, m_fBody, t, 1240.f - measured(m_fBody, t).x, 624.f, kWhite);
+            if (m_video->paused()) {
+                r.drawRoundedRect({640.f - 44.f, 360.f - 44.f, 88.f, 88.f}, nxui::Color(0.f, 0.f, 0.f, 0.55f), 44.f);
+                icon(r, "pause", 640.f, 360.f, 40.f, kWhite);
+            }
+        } else if (video) { // its picture, and A to play it
             r.drawRoundedRect({640.f - 44.f, 360.f - 44.f, 88.f, 88.f}, nxui::Color(0.f, 0.f, 0.f, 0.55f), 44.f);
             icon(r, "play", 640.f, 360.f, 44.f, kWhite);
-            const std::string note = "Videos can't play here";
-            textMid(r, m_fBody, note, 640.f - measured(m_fBody, note).x * 0.5f, 430.f, kWhite);
         }
-        textMid(r, m_fBody, where, 40.f, 684.f, kMuted);
-        textMid(r, m_fBody, hint, 1240.f - measured(m_fBody, hint).x, 684.f, kWhite.withAlpha(0.9f));
+        textMid(r, m_fBody, where, 40.f, 684.f, kMuted.withAlpha(kMuted.a * open));
+        textMid(r, m_fBody, hint, 1240.f - measured(m_fBody, hint).x, 684.f, kWhite.withAlpha(0.9f * open));
         return;
     }
     const float a = easeOut(m_pickIn);
@@ -6018,10 +7495,10 @@ std::vector<CardsActivity::MenuItem> CardsActivity::powerItems() {
         const char* cards = "sdmc:/switch/CardsNX/CardsNX.nro";
         if (std::filesystem::exists(cards, ec) && AppletLauncher::canRebootToPayload()
             && !AppletLauncher::hekatePayload().empty()) {
-            std::ofstream("sdmc:/config/SwitchU/cardsnx_reboot_hekate") << "1";
+            std::ofstream("sdmc:/config/CardsNX/cardsnx_reboot_hekate") << "1";
             leave(-1, 0.4f, [this, cards]() {
                 if (!m_launcher.launchNro(cards, hostTitleId(), launchUid())) {
-                    std::remove("sdmc:/config/SwitchU/cardsnx_reboot_hekate");
+                    std::remove("sdmc:/config/CardsNX/cardsnx_reboot_hekate");
                     comeBack();
                     say("Hekate didn't start.");
                 }
@@ -6094,6 +7571,8 @@ void CardsActivity::openDots() {
     m_dotsTiles.push_back({"Music", "music", nxui::Color(0.95f, 0.35f, 0.6f, 1.f), [this]() { openMusic(); }});
     m_dotsTiles.push_back({"Quick", "sun", nxui::Color(1.f, 0.78f, 0.25f, 1.f), [this]() { openQuick(); }});
     m_dotsTiles.push_back({"Updates", "sort", nxui::Color(0.25f, 0.8f, 0.5f, 1.f), [this]() { openHomebrewUpdates(); }});
+    m_dotsTiles.push_back({"Achievements", "trophy", nxui::Color(1.f, 0.78f, 0.27f, 1.f), [this]() { openTrophies(); }});
+    m_dotsTiles.push_back({"Search", "search", nxui::Color(0.45f, 0.7f, 1.f, 1.f), [this]() { openSearch(); }});
     m_dotsTiles.push_back({"Settings", "gear", nxui::Color(0.55f, 0.6f, 0.68f, 1.f), [this]() { openSettings(); }});
     m_dotsTiles.push_back({"Power", "power", nxui::Color(1.f, 0.36f, 0.36f, 1.f), [this]() { openPower(); }});
 #ifndef SWITCHU_MENU
@@ -6180,7 +7659,7 @@ void CardsActivity::drawDots(nxui::Renderer& r) {
     r.drawRoundedRectOutline(p, nxui::Color(1.f, 1.f, 1.f, 0.16f * a), 28.f, 1.5f);
     r.drawGradientRect({p.x + 2.f, p.y + 2.f, p.width - 4.f, 70.f}, nxui::Color(1.f, 1.f, 1.f, 0.05f * a),
                        nxui::Color(1.f, 1.f, 1.f, 0.f));
-    r.drawTriangle({kMenuX - 10.f, kDotsY + 1.f}, {kMenuX + 10.f, kDotsY + 1.f}, {kMenuX, kDotsY - 9.f},
+    if (!m3()) r.drawTriangle({kMenuX - 10.f, kDotsY + 1.f}, {kMenuX + 10.f, kDotsY + 1.f}, {kMenuX, kDotsY - 9.f},
                    nxui::Color(0.08f, 0.09f, 0.13f, 0.86f * a)); // pointing at the button
     if (s < 0.999f) r.pushClipRect(p);
     textMid(r, m_fPill, "Pages", full.x + kDotsPad + 4.f, full.y + kDotsPad + 12.f - 10.f * (1.f - a), kMuted.withAlpha(a), 0.9f);
@@ -6291,6 +7770,7 @@ bool CardsActivity::powerTouch() {
 
 void CardsActivity::drawPower(nxui::Renderer& r) {
     if (!m_powerOpen) return;
+    if (m3()) return drawPowerM3(r);
     const float a = easeOut(m_powerIn);
     const float ring = 0.8f + 0.2f * std::sin(m_decoTime * 5.f);
     r.drawRect({0.f, 0.f, 1280.f, 720.f}, nxui::Color(0.f, 0.f, 0.f, 0.5f * a));
@@ -6363,6 +7843,18 @@ void CardsActivity::quickActivate(int row, int col) {
         m_audio.play("activation");
         return;
     }
+    if (row == kQPlayer && switubeOn()) { // previous, play / pause, next, repeat, shuffle; the list: the Music screen
+        static constexpr Switube::Cmd kCmds[5] = {Switube::Cmd::Previous, Switube::Cmd::PlayPause, Switube::Cmd::Next,
+                                                  Switube::Cmd::Repeat, Switube::Cmd::Shuffle};
+        if (col >= 5) {
+            m_quickOpen = false;
+            openSwitubeBrowse(false, true);
+            return;
+        }
+        switubeDo(kCmds[std::max(0, col)]);
+        m_audio.play("activation");
+        return;
+    }
     if (row == kQPlayer) {
         switch (col) {
             case 0: m_audio.skip(-1); m_settings.music = true; break;
@@ -6416,6 +7908,14 @@ void CardsActivity::quickActivate(int row, int col) {
 void CardsActivity::quickChange(int row, int delta) {
     takeFacts(true);
     if (row == kQMusic) {
+        if (switubeOn() || spotifyOn()) { // (the service's own volume)
+            const int volume = std::clamp(std::max(0, m_sp.volume) + delta * 10, 0, 100);
+            m_sp.volume = volume;
+            if (spotifyOn()) spotifyDo(Spotify::Cmd::Volume, volume);
+            else switubeDo(Switube::Cmd::Volume, volume);
+            m_audio.play("navigation");
+            return;
+        }
         m_settings.musicVolume = std::clamp(m_settings.musicVolume + delta * 10, 0, 100);
         m_audio.setMusic(homeMusic(), m_settings.musicVolume);
     } else if (row == kQSounds) {
@@ -6521,7 +8021,7 @@ bool CardsActivity::quickTouch() {
         m_quickRow = kQMusic + i;
         const float barX = row.x + 52.f, barW = row.width - 72.f;
         const int want = static_cast<int>(std::lround(clamp01((x - barX) / barW) * 10.f)) * 10;
-        const int now = i == 0 ? m_settings.musicVolume : i == 1 ? m_settings.soundVolume
+        const int now = i == 0 ? (switubeOn() || spotifyOn() ? std::max(0, m_sp.volume) : m_settings.musicVolume) : i == 1 ? m_settings.soundVolume
                                                                  : static_cast<int>(std::lround(m_quick.brightness * 100.f));
         if (want != now) quickChange(kQMusic + i, (want - now) / 10);
         return true;
@@ -6547,7 +8047,7 @@ void CardsActivity::openMusic() {
     m_musicIn = m_settings.motion ? 0.f : 1.f;
     m_musicZone = 0;
     m_musicCol = 2; // play / pause
-    m_musicRow = std::max(0L, m_audio.playing());
+    m_musicRow = switubeOn() ? std::max(0, m_sp.queueIndex) : std::max(0L, m_audio.playing());
 #ifdef SWITCHU_MENU
     if (spotifyOn()) { // the list: your library (once it's up; asked again each time, it's quick)
         m_musicRow = 0;
@@ -6562,6 +8062,8 @@ namespace {
 const nxui::Rect kMusicCard{110.f, 46.f, 1060.f, 628.f};
 constexpr float kMusicInfoX = 470.f, kMusicInfoW = 340.f, kMusicListX = 852.f, kMusicListW = 290.f;
 constexpr float kMusicRowH = 46.f, kMusicListTop = 132.f, kMusicListBottom = 452.f;
+constexpr float kQueueHeading = 134.f, kQueueTop = 184.f;
+constexpr float kQueueRowH = 52.f;
 nxui::Vec2 musicButton(int col, float dy) { // shuffle, previous, play / pause, next, repeat
     return {kMusicInfoX + 34.f + 68.f * static_cast<float>(col), 330.f + dy};
 }
@@ -6573,6 +8075,13 @@ void CardsActivity::musicControl(int col) {
         static constexpr Spotify::Cmd kCmds[5] = {Spotify::Cmd::Shuffle, Spotify::Cmd::Previous, Spotify::Cmd::PlayPause,
                                                   Spotify::Cmd::Next, Spotify::Cmd::Repeat};
         spotifyDo(kCmds[std::clamp(col, 0, 4)]);
+        m_audio.play("activation");
+        return;
+    }
+    if (switubeOn()) {
+        static constexpr Switube::Cmd kCmds[5] = {Switube::Cmd::Shuffle, Switube::Cmd::Previous, Switube::Cmd::PlayPause,
+                                                  Switube::Cmd::Next, Switube::Cmd::Repeat};
+        switubeDo(kCmds[std::clamp(col, 0, 4)]);
         m_audio.play("activation");
         return;
     }
@@ -6617,7 +8126,21 @@ void CardsActivity::updateMusic() {
         m_audio.play("hide_modal");
         return;
     }
-    const int songs = spotifyOn() ? spotifyRows() : static_cast<int>(m_audio.titles().size());
+    if (switubeOn() && in.isDown(B::X)) { openSwitubeBrowse(); return; }
+    if (switubeOn() && in.isDown(B::Y) && !m_sp.queue.empty()) {
+        switubeDo(Switube::Cmd::RemoveQueued, std::clamp(m_musicRow, 0, static_cast<int>(m_sp.queue.size()) - 1));
+        m_audio.play("activation");
+        return;
+    }
+    if (switubeOn() && in.isDown(B::R)) {
+        switubeDo(Switube::Cmd::AutoAdvance);
+        m_audio.play("toggle_on");
+        return;
+    }
+    const bool online = switubeOn();
+    const int songs = online ? static_cast<int>(m_sp.queue.size())
+                    : spotifyOn() ? spotifyRows() : static_cast<int>(m_audio.titles().size());
+    m_musicRow = std::clamp(m_musicRow, 0, std::max(0, songs - 1));
     const int zone = m_musicZone;
     if (zone == 0) {
         if (left && m_musicCol > 0) --m_musicCol;
@@ -6629,22 +8152,26 @@ void CardsActivity::updateMusic() {
         if (up) m_musicZone = 0;
         if ((left || right) && spotifyOn()) {
             spotifyDo(Spotify::Cmd::Volume, std::clamp(std::max(0, m_sp.volume) + (right ? 5 : -5), 0, 100));
+        } else if ((left || right) && switubeOn()) {
+            switubeDo(Switube::Cmd::Volume, std::clamp(std::max(0, m_sp.volume) + (right ? 5 : -5), 0, 100));
         } else if (left || right) {
             m_settings.musicVolume = std::clamp(m_settings.musicVolume + (right ? 5 : -5), 0, 100);
             m_audio.setMusic(homeMusic(), m_settings.musicVolume);
             m_settings.save();
         }
     } else {
+        if (up || down) m_musicListManualScroll = false;
         if (up && m_musicRow > 0) --m_musicRow;
         else if (down && m_musicRow < songs - 1) ++m_musicRow;
         else if (left) m_musicZone = 0;
-        if (in.isDown(B::A) && m_musicRow < songs && spotifyOn()) {
-            spotifyRow(m_musicRow);
-            m_audio.play("activation");
-        } else if (in.isDown(B::A) && m_musicRow < songs) {
-            m_settings.music = true;
-            m_audio.playTrack(static_cast<size_t>(m_musicRow));
-            m_settings.save();
+        if (in.isDown(B::A) && m_musicRow < songs) {
+            if (online) switubeDo(Switube::Cmd::PlayQueued, m_musicRow);
+            else if (spotifyOn()) spotifyRow(m_musicRow);
+            else {
+                m_settings.music = true;
+                m_audio.playTrack(static_cast<size_t>(m_musicRow));
+                m_settings.save();
+            }
             m_audio.play("activation");
         }
     }
@@ -6654,13 +8181,43 @@ void CardsActivity::updateMusic() {
 bool CardsActivity::musicTouch() {
     auto& in = app().input();
     const float x = in.touchX(), y = in.touchY();
+    const bool online = switubeOn();
+    const float listTop = online ? kQueueTop : kMusicListTop;
+    const float rowHeight = online ? kQueueRowH : kMusicRowH;
+    const int songs = online ? static_cast<int>(m_sp.queue.size())
+                    : spotifyOn() ? spotifyRows() : static_cast<int>(m_audio.titles().size());
+    const nxui::Rect seekBar{kMusicInfoX, 252.f, kMusicInfoW, 18.f};
+    if (in.touchDown()) {
+        m_musicTouchStartY = y;
+        m_musicTouchLastY = y;
+        m_musicListDrag = false;
+        if (online && m_sp.canSeek && m_sp.durationMs > 0 && seekBar.contains(x, y)) {
+            m_musicSeekDrag = true;
+            m_musicSeekTargetMs = m_sp.progressMs;
+        }
+    }
+    if (m_musicSeekDrag && in.isTouching()) {
+        const float fraction = clamp01((x - seekBar.x) / seekBar.width);
+        m_musicSeekTargetMs = static_cast<int>(fraction * m_sp.durationMs);
+        return true;
+    }
+    if (online && in.isTouching() && x >= kMusicListX && x <= kMusicListX + kMusicListW && y >= listTop && y <= kMusicListBottom) {
+        if (!in.touchDown()) {
+            m_musicListDrag |= std::abs(y - m_musicTouchStartY) > 8.f;
+            if (m_musicListDrag) m_musicListManualScroll = true;
+            const float maxScroll = std::max(0.f, songs * rowHeight - (kMusicListBottom - listTop));
+            m_musicListScroll = std::clamp(m_musicListScroll - in.touchDeltaY(), 0.f, maxScroll);
+        }
+        m_musicTouchLastY = y;
+        if (!in.touchUp()) return true;
+    }
     const nxui::Rect vol = musicVolume(0.f);
     // The volume follows a finger along it.
     if (in.isTouching() && (m_musicVolDrag || (x >= vol.x - 10.f && x <= vol.x + vol.width + 10.f && std::abs(y - vol.y - 4.f) < 22.f))) {
         m_musicVolDrag = true;
         m_musicZone = 1;
         const int v = static_cast<int>(std::lround(clamp01((x - vol.x) / vol.width) * 100.f));
-        if (spotifyOn()) {
+        if (switubeOn() || spotifyOn()) {
             m_sp.volume = v; // sent when the finger lifts
         } else if (v != m_settings.musicVolume) {
             m_settings.musicVolume = v;
@@ -6669,9 +8226,16 @@ bool CardsActivity::musicTouch() {
         return true;
     }
     if (!in.touchUp()) return in.isTouching();
+    if (m_musicSeekDrag) {
+        m_musicSeekDrag = false;
+        if (m_musicSeekTargetMs >= 0) switubeDo(Switube::Cmd::Seek, m_musicSeekTargetMs);
+        m_musicSeekTargetMs = -1;
+        return true;
+    }
     if (m_musicVolDrag) {
         m_musicVolDrag = false;
         if (spotifyOn()) spotifyDo(Spotify::Cmd::Volume, std::max(0, m_sp.volume));
+        else if (switubeOn()) switubeDo(Switube::Cmd::Volume, std::max(0, m_sp.volume));
         else m_settings.save();
         return true;
     }
@@ -6684,23 +8248,33 @@ bool CardsActivity::musicTouch() {
             return true;
         }
     }
-    const int songs = spotifyOn() ? spotifyRows() : static_cast<int>(m_audio.titles().size());
-    if (x >= kMusicListX && x <= kMusicListX + kMusicListW && y >= kMusicListTop && y <= kMusicListBottom) {
-        const int row = static_cast<int>((y - kMusicListTop + m_musicListScroll) / kMusicRowH);
-        if (row >= 0 && row < songs && spotifyOn()) {
-            m_musicZone = 2;
-            m_musicRow = row;
-            spotifyRow(row);
-            m_audio.play("activation");
-        } else if (row >= 0 && row < songs) {
-            m_musicZone = 2;
-            m_musicRow = row;
-            m_settings.music = true;
-            m_audio.playTrack(static_cast<size_t>(row));
-            m_settings.save();
-            m_audio.play("activation");
+    if (x >= kMusicListX && x <= kMusicListX + kMusicListW) {
+        if (online && y >= kQueueHeading - 16.f && y < listTop) {
+            const bool playlists = x >= kMusicListX + 120.f && x < kMusicListX + 220.f;
+            openSwitubeBrowse(!playlists, playlists);
+            return true;
         }
-        return true;
+        if (y >= listTop && y <= kMusicListBottom) {
+            if (m_musicListDrag || std::abs(y - m_musicTouchStartY) > 10.f) {
+                m_musicListDrag = false;
+                return true;
+            }
+            const int row = static_cast<int>((y - listTop + m_musicListScroll) / rowHeight);
+            if (row >= 0 && row < songs) {
+                m_musicZone = 2;
+                m_musicRow = row;
+                if (online && x >= kMusicListX + kMusicListW - 42.f) switubeDo(Switube::Cmd::RemoveQueued, row);
+                else if (online) switubeDo(Switube::Cmd::PlayQueued, row);
+                else if (spotifyOn()) spotifyRow(row);
+                else {
+                    m_settings.music = true;
+                    m_audio.playTrack(static_cast<size_t>(row));
+                    m_settings.save();
+                }
+                m_audio.play("activation");
+            }
+            return true;
+        }
     }
     if (!kMusicCard.contains(x, y)) {
         m_musicOpen = false;
@@ -6839,7 +8413,7 @@ void CardsActivity::updateSpotify() {
     m_switify.start(); // (its own thread: every call to the service, the SD card and the covers are there)
     m_switify.setDemand(m_musicOpen || m_quickOpen ? sw::Client::Demand::Active : sw::Client::Demand::Background);
     const sw::NowPlaying now = m_switify.nowPlaying();
-    Spotify::Now sp;
+    MusicNow sp;
     sp.active = now.hasTrack;
     sp.playing = now.playing;
     sp.shuffle = now.shuffle;
@@ -7014,16 +8588,378 @@ void CardsActivity::drawSpotifyQr(nxui::Renderer& r) {
 #endif
 }
 
+
+bool CardsActivity::switubeOn() const {
+#ifdef SWITCHU_MENU
+    return m_settings.switube;
+#else
+    return false;
+#endif
+}
+
+void CardsActivity::switubeDo(Switube::Cmd c, int value) {
+#ifdef SWITCHU_MENU
+    m_switube.command(c, value);
+#else
+    (void)c; (void)value;
+#endif
+}
+
+float CardsActivity::switubePos() const {
+    float s = static_cast<float>(m_yt.progressMs) / 1000.f;
+    if (!m_yt.online && m_yt.playing && m_yt.at) s += static_cast<float>(armTicksToNs(armGetSystemTick() - m_yt.at)) / 1e9f;
+    return m_yt.durationMs > 0 ? std::min(s, static_cast<float>(m_yt.durationMs) / 1000.f) : s;
+}
+
+void CardsActivity::updateSwitube() {
+#ifdef SWITCHU_MENU
+    if (m_switubeBrowseOpen && m_menu.empty() && !(m_textEntry && m_textEntry->isActive())) {
+        m_switubeBrowseOpen = false;
+        m_switubeTrackBack = {};
+    }
+    const bool lockPlaybackWatch = m_switubePausePendingForLock || m_switubePausedForLock;
+    const bool watch = (switubeOn() || m_settings.music || lockPlaybackWatch) && !m_leaving && !m_asleep;
+    if (watch != m_spWatch) {
+        m_spWatch = watch;
+        if (watch) m_switube.start();
+        m_switube.setWatching(watch);
+    }
+    if (!m_spWatch) {
+        updateSwitubeCovers();
+        return;
+    }
+    const int dragged = m_sp.volume; // (a finger on the volume: what the player shows)
+    const bool wasPlaying = m_yt.playing;
+    if (m_switube.copyIfChanged(m_yt)) {
+        // A remote stream temporarily dropping out during an app handoff must
+        // not restart the local HOME playlist underneath it. Pause local audio
+        // when the media service takes ownership; users can resume HOME music
+        // explicitly from its player controls.
+        if (!m_settings.switube && m_yt.playing && !wasPlaying)
+            m_audio.setMusic(false, m_settings.musicVolume);
+        app().requestRedraw();
+    }
+    if (m_locked && m_switubePausePendingForLock && !m_settings.lockMusic &&
+        m_yt.connected && m_yt.playing) {
+        switubeDo(Switube::Cmd::Pause);
+        m_switubePausePendingForLock = false;
+        m_switubePausedForLock = true;
+    }
+    if (m_musicVolDrag && !spotifyOn()) m_yt.volume = dragged;
+    // The player shows it unless Spotify is the source (homenx: both sources).
+    if (!spotifyOn()) {
+        static_cast<Switube::Now&>(m_sp) = m_yt;
+        m_sp.device.clear();
+        m_sp.coverUrl.clear();
+    }
+    updateSwitubeCovers();
+    const std::string error = m_switube.takeError();
+    if (!error.empty()) say(error);
+    Switube::Page page;
+    if (m_switube.takePage(page) && m_switubeBrowseOpen && !m_menu.empty()) showSwitubePage(page);
+#endif
+}
+
+#ifdef SWITCHU_MENU
+void CardsActivity::updateSwitubeCovers() {
+#ifdef HOMENX_NATIVE_YOUTUBE
+    const bool browseVisible = m_switubeBrowseOpen && !m_menu.empty();
+    const bool visible = (browseVisible || m_musicOpen) && !m_leaving && !m_asleep;
+    if (!visible) m_switubeCoverCancel = true;
+
+    if (m_switubeCoverJob.valid()) {
+        if (m_switubeCoverJob.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+        auto bytes = m_switubeCoverJob.get();
+        if (!m_switubeCoverCancel && visible) {
+            if (m_switubeCovers.size() >= 64) {
+                app().gpu().waitIdle();
+                m_switubeCovers.clear();
+            }
+            auto& cover = m_switubeCovers[m_switubeCoverUrl];
+            if (!bytes.empty()) {
+                auto loaded = std::make_unique<nxui::Texture>();
+                if (loaded->loadFromMemory(app().gpu(), app().renderer(), bytes.data(), bytes.size(), 96))
+                    cover = std::move(loaded);
+            }
+            app().requestRedraw();
+        }
+    }
+    if (!visible) return;
+
+    auto request = [&](const std::string& url) {
+        if (url.empty() || m_switubeCovers.contains(url)) return false;
+        m_switubeCoverUrl = url;
+        m_switubeCoverCancel = false;
+        try {
+            m_switubeCoverJob = std::async(std::launch::async, [this, url] {
+                offScreenCore();
+                try {
+                    return NativeYoutube::fetchCover(url, m_switubeCoverCancel);
+                } catch (const std::exception&) {
+                    return std::vector<std::uint8_t>{};
+                }
+            });
+        } catch (const std::system_error&) {
+            m_switubeCovers.try_emplace(url);
+        }
+        return true;
+    };
+    if (m_musicOpen && request(m_yt.cover)) return;
+    if (!browseVisible) return;
+    const auto top = popupTop(m_menu.size(), m_menuSel, kMusicPopupRows);
+    const auto end = std::min(top + kMusicPopupRows, m_menu.size());
+    for (auto i = top; i < end; ++i)
+        if (request(m_menu[i].coverUrl)) return;
+#endif
+}
+#endif
+
+void CardsActivity::openSwitubeBrowse(bool online, bool playlists) {
+#ifdef SWITCHU_MENU
+    m_musicOpen = false;
+    m_quickOpen = false;
+    m_switubeBrowseOpen = true;
+    m_switube.start();
+    m_switube.setWatching(true);
+    m_spWatch = true;
+    Switube::Page page;
+    page.loading = true;
+    page.title = online ? "YouTube Music" : "Downloads";
+    page.online = online;
+    showSwitubePage(page);
+    m_switube.browse(playlists ? Switube::Browse::Playlists : online ? Switube::Browse::OnlineHome : Switube::Browse::Home);
+#else
+    (void)online;
+#endif
+}
+
+// The companion app's pairing: a QR code of homenx.pages.dev/app with this Switch's key (after
+// the #, so it never reaches a server log); the phone keeps it and adds the app to its Home Screen.
+void CardsActivity::openCompanionQr() {
+#ifdef SWITCHU_MENU
+    const std::string link = "https://homenx.pages.dev/app/#k=" + setCompanion(true);
+    const qrcodegen::QrCode qr = qrcodegen::QrCode::encodeText(link.c_str(), qrcodegen::QrCode::Ecc::MEDIUM);
+    m_qrText = "homenx.pages.dev/app";
+    m_qrSize = qr.getSize();
+    m_qr.assign(static_cast<size_t>(m_qrSize * m_qrSize), 0);
+    for (int y = 0; y < m_qrSize; ++y)
+        for (int x = 0; x < m_qrSize; ++x) m_qr[static_cast<size_t>(y * m_qrSize + x)] = qr.getModule(x, y) ? 1 : 0;
+    m_sheetOpen = false;
+    m_qrOpen = true;
+    m_audio.play("show_modal");
+#endif
+}
+
+void CardsActivity::closeCompanionQr() {
+    if (!m_qrOpen) return;
+    m_qrOpen = false;
+    m_audio.play("hide_modal");
+}
+
+void CardsActivity::updateCompanionQr() { // any of A, B, + closes it
+    auto& in = app().input();
+    using B = nxui::Button;
+    if (in.isDown(B::B) || in.isDown(B::A) || in.isDown(B::Plus)) closeCompanionQr();
+}
+
+void CardsActivity::drawCompanionQr(nxui::Renderer& r) {
+    if (!m_qrOpen) return;
+    r.drawRect({0.f, 0.f, 1280.f, 720.f}, nxui::Color(0.f, 0.f, 0.f, 0.55f));
+    const nxui::Rect card{330.f, 110.f, 620.f, 490.f};
+    frost(r, card, 34.f, nxui::Color(0.08f, 0.09f, 0.13f, 0.92f));
+    r.drawRoundedRectOutline(card, nxui::Color(1.f, 1.f, 1.f, 0.16f), 34.f, 1.5f);
+    icon(r, "friends", card.x + 46.f, card.y + 46.f, 28.f, kWhite);
+    textMid(r, m_fTitle, "Companion app", card.x + 72.f, card.y + 46.f, kWhite);
+    const std::string hint = "B Close";
+    textMid(r, m_fBody, hint, card.x + card.width - 36.f - measured(m_fBody, hint).x, card.y + 46.f, kMuted.withAlpha(0.8f));
+    // The code: dark squares on white, each row's runs as one rect.
+    const nxui::Rect qa{640.f - 140.f, card.y + 96.f, 280.f, 280.f};
+    r.drawRoundedRect(qa, kWhite, 16.f);
+    if (m_qrSize > 0) {
+        const float cell = std::floor(qa.width / (static_cast<float>(m_qrSize) + 6.f));
+        const float ox = qa.x + std::floor((qa.width - cell * m_qrSize) * 0.5f);
+        const float oy = qa.y + std::floor((qa.height - cell * m_qrSize) * 0.5f);
+        for (int y = 0; y < m_qrSize; ++y) {
+            int run = -1;
+            for (int x = 0; x <= m_qrSize; ++x) {
+                const bool on = x < m_qrSize && m_qr[static_cast<size_t>(y * m_qrSize + x)];
+                if (on && run < 0) run = x;
+                if (!on && run >= 0) {
+                    r.drawRect({ox + run * cell, oy + y * cell, (x - run) * cell, cell}, nxui::Color(0.f, 0.f, 0.f, 1.f));
+                    run = -1;
+                }
+            }
+        }
+    }
+    const std::string line = fit(m_fBody, "Scan it with your iPhone's camera, then Share > Add to Home Screen", card.width - 60.f);
+    textMid(r, m_fBody, line, 640.f - measured(m_fBody, line).x * 0.5f, qa.y + qa.height + 34.f, kMuted);
+    textMid(r, m_fBody, m_qrText, 640.f - measured(m_fBody, m_qrText).x * 0.425f, qa.y + qa.height + 70.f, kMuted.withAlpha(0.7f), 0.85f);
+}
+
+void CardsActivity::showSwitubePage(const Switube::Page& page) {
+#ifdef SWITCHU_MENU
+    std::vector<MenuItem> items;
+    auto browse = [this](Switube::Browse cmd, std::uint64_t gen = 0, unsigned index = 0, std::string query = {}) {
+        m_switube.browse(cmd, gen, index, std::move(query));
+        Switube::Page loading;
+        loading.loading = true;
+        loading.online = cmd == Switube::Browse::OnlineHome || cmd == Switube::Browse::OnlineSearch ||
+                         cmd == Switube::Browse::OnlinePlay || cmd == Switube::Browse::OnlineDownload ||
+                         cmd == Switube::Browse::OnlineQueue;
+        loading.title = loading.online ? "YouTube Music" : "Downloads";
+        showSwitubePage(loading);
+    };
+    auto add = [&](std::string label, std::function<void()> run) {
+        auto item = action(std::move(label), std::move(run));
+        item.stay = true;
+        items.push_back(std::move(item));
+    };
+    m_switubeTrackBack = {};
+    if (page.online || page.background) {
+        add("Search YouTube Music", [this, browse] {
+            askText("Search YouTube Music", "Song or artist", m_switubeQuery, 127,
+                [this, browse](const std::string& query) {
+                    if (query.find_first_not_of(" \t") == std::string::npos) return;
+                    m_switubeQuery = query;
+                    browse(Switube::Browse::OnlineSearch, 0, 0, query);
+                });
+        });
+    }
+    add("Now playing", [this] {
+        m_menu.clear();
+        m_switubeBrowseOpen = false;
+        m_musicOpen = true;
+        m_musicIn = 0.f;
+    });
+    add("Playlists", [browse] { browse(Switube::Browse::Playlists); });
+    if (page.background && page.title == "Playlists")
+        add("Save current queue as playlist", [this, browse] {
+            askText("Save playlist", "Playlist name", "", 60, [browse](const std::string& name) {
+                if (!name.empty()) browse(Switube::Browse::SavePlaylist, 0, 0, name);
+            });
+        });
+    if (!page.online) add("YouTube Music", [browse] { browse(Switube::Browse::OnlineHome); });
+    if (page.online || page.background) add("Downloads", [browse] { browse(Switube::Browse::Home); });
+    int firstResult = static_cast<int>(items.size());
+    if (page.loading) {
+        add("Loading...", [] {});
+    } else {
+        if (!page.message.empty()) add(page.message, [] {});
+        auto browseText = [](const auto& field) {
+            return std::string(std::begin(field), std::find(std::begin(field), std::end(field), '\0'));
+        };
+        firstResult = static_cast<int>(items.size());
+        if (page.online && !page.onlineTracks.empty()) {
+            auto results = std::make_shared<const Switube::Page>(page);
+            for (std::size_t index = 0; index < page.onlineTracks.size(); ++index) {
+                const auto& track = page.onlineTracks[index];
+                add(track.title, [this, browse, gen = results->generation, index] {
+                    m_switubeResultGeneration = gen;
+                    m_switubeResultIndex = index;
+                    browse(Switube::Browse::OnlinePlay, gen, index);
+                });
+                items.back().value = [] { return std::string("•••"); };
+                items.back().songOptions = [this, browse, results, index] {
+                    const auto& track = results->onlineTracks[index];
+                    m_switubeResultGeneration = results->generation;
+                    m_switubeResultIndex = index;
+                    const int previousSelection = m_menuSel;
+                    auto back = [this, results, previousSelection] {
+                        showSwitubePage(*results);
+                        m_menuSel = std::clamp(previousSelection, 0, static_cast<int>(m_menu.size()) - 1);
+                    };
+                    auto info = action(track.title, {});
+                    info.kind = MenuItem::Info;
+                    info.detail = track.artist;
+                    info.coverUrl = track.cover;
+                    info.mediaTrack = true;
+                    auto play = action("Play", [browse, gen = results->generation, index] {
+                        browse(Switube::Browse::OnlinePlay, gen, index);
+                    });
+                    auto download = action("Download", [browse, gen = results->generation, index] {
+                        browse(Switube::Browse::OnlineDownload, gen, index);
+                    });
+                    auto queue = action("Add to queue", [browse, gen = results->generation, index] {
+                        browse(Switube::Browse::OnlineQueue, gen, index);
+                    });
+                    auto backButton = action("Back to results", back);
+                    play.stay = queue.stay = download.stay = backButton.stay = true;
+                    openMenu("Track", {std::move(info), std::move(play), std::move(queue), std::move(download), std::move(backButton)});
+                    m_menuSel = 1;
+                    m_switubeTrackBack = std::move(back);
+                };
+                items.back().detail = track.artist;
+                items.back().coverUrl = track.cover;
+                items.back().mediaTrack = true;
+            }
+        }
+        for (const auto& entry : page.items) {
+            const std::string name = browseText(entry.name);
+            if (entry.kind == SwitubeBrowseItemKind_Section) {
+                auto item = action(name, {});
+                item.kind = MenuItem::Info;
+                item.detail = browseText(entry.subtitle);
+                items.push_back(std::move(item));
+                continue;
+            }
+            add(name, [this, browse, gen = page.generation, entry] {
+                if (entry.kind == SwitubeBrowseItemKind_Track) {
+                    m_switube.browse(Switube::Browse::Play, gen, entry.index);
+                    m_menu.clear();
+                    m_switubeBrowseOpen = false;
+                    m_musicOpen = true;
+                    m_musicIn = 0.f;
+                } else browse(Switube::Browse::Open, gen, entry.index);
+            });
+            items.back().detail = browseText(entry.subtitle);
+            items.back().mediaTrack = entry.kind == SwitubeBrowseItemKind_Track;
+        }
+    }
+    if (page.online) add("Play SD video", [this] {
+        constexpr const char* player = "sdmc:/switch/homenx-video/homenx-video.nro";
+        std::error_code ec;
+        if (!std::filesystem::exists(player, ec)) {
+            say("HomeNX Video is missing from this installation.");
+            return;
+        }
+        if (m_yt.playing) m_switube.command(Switube::Cmd::PlayPause);
+        m_menu.clear();
+        m_switubeBrowseOpen = false;
+        openNro(player);
+    });
+    // Refresh without replaying the popup sound or resetting selection on every
+    // asynchronous page update. The worker publishes complete snapshots only.
+    int selection = 0;
+    if (!page.onlineTracks.empty()) {
+        selection = firstResult;
+        if (page.generation == m_switubeResultGeneration && m_switubeResultIndex < page.onlineTracks.size())
+            selection += static_cast<int>(m_switubeResultIndex);
+    } else if (!page.items.empty()) {
+        selection = firstResult;
+    }
+    m_menuTitle = page.title.empty() ? "Downloads" : page.title;
+    m_menu = std::move(items);
+    m_menuSel = std::clamp(selection, 0, static_cast<int>(m_menu.size()) - 1);
+    m_menuIn = 1.f;
+    app().requestRedraw();
+#else
+    (void)page;
+#endif
+}
+
 void CardsActivity::drawMusic(nxui::Renderer& r) {
     if (!m_musicOpen) return;
     const float a = easeOut(m_musicIn);
     const float ring = 0.8f + 0.2f * std::sin(m_decoTime * 5.f);
+    // The source: YouTube Music (Switube), Spotify (Switify), or HOME's own songs.
+    const bool yt = switubeOn(); // Background audio uses its status for the visualizer.
     const bool spot = spotifyOn(); // Spotify plays somewhere else: its song, and a made-up beat
-    const bool playing = spot ? m_sp.playing : m_settings.music && !m_audio.paused();
+    const bool remote = yt || spot;
+    const bool playing = remote ? m_sp.playing : m_settings.music && !m_audio.paused();
     // The bars: what's heard now, up quickly and down slowly.
     float target[Audio::kBands];
     m_audio.spectrum(target);
-    if (spot)
+    if (remote)
         for (int i = 0; i < Audio::kBands; ++i)
             target[i] = 0.16f + 0.18f * (0.5f + 0.5f * std::sin(m_decoTime * 2.6f + i * 0.45f))
                                       * (0.6f + 0.4f * std::sin(m_decoTime * 1.3f + i * 0.17f));
@@ -7036,25 +8972,33 @@ void CardsActivity::drawMusic(nxui::Renderer& r) {
     float bass = 0.f;
     for (int i = 0; i < 8; ++i) bass += m_viz[(size_t)i] / 8.f;
     m_musicBass += (bass - m_musicBass) * 0.25f;
-    if (playing) m_musicSpin += dt * 1.1f;
+    // The look: Material 3, Soft and Snow take their colours here too (as the other screens do).
+    const bool md = m3();
+    const nxui::Color ink = md ? m_m3.onSurface : kWhite, quiet = md ? m_m3.onSurfaceVar : kMuted;
+    const nxui::Color tile = md ? m_m3.surfaceHigh : nxui::Color(1.f, 1.f, 1.f, 0.08f);
+    const nxui::Color track = md ? m_m3.secondaryC : nxui::Color(1.f, 1.f, 1.f, 0.16f);
+    auto hue = [&](float al) { return md ? m_m3.primary.withAlpha(al) : accent(al); };
+
 
     r.drawRect({0.f, 0.f, 1280.f, 720.f}, nxui::Color(0.f, 0.f, 0.f, 0.5f * a));
     const nxui::Rect card = scaled(kMusicCard, 0.95f + 0.05f * easeOutBack(m_musicIn));
-    frost(r, card, 34.f, nxui::Color(0.08f, 0.09f, 0.13f, 0.86f * a));
-    r.drawRoundedRectOutline(card, nxui::Color(1.f, 1.f, 1.f, 0.16f * a), 34.f, 1.5f);
-    r.drawGradientRect({card.x + 2.f, card.y + 2.f, card.width - 4.f, 90.f}, nxui::Color(1.f, 1.f, 1.f, 0.05f * a),
-                       nxui::Color(1.f, 1.f, 1.f, 0.f));
+    frost(r, card, md ? 44.f : 34.f, nxui::Color(0.08f, 0.09f, 0.13f, 0.86f * a));
+    if (!md) {
+        r.drawRoundedRectOutline(card, track.withAlpha(track.a * a), 34.f, 1.5f);
+        r.drawGradientRect({card.x + 2.f, card.y + 2.f, card.width - 4.f, 90.f}, nxui::Color(1.f, 1.f, 1.f, 0.05f * a),
+                           nxui::Color(1.f, 1.f, 1.f, 0.f));
+    }
     const float dy = card.y - kMusicCard.y;
-    icon(r, "music", kMusicCard.x + 46.f, kMusicCard.y + 46.f + dy, 28.f, kWhite.withAlpha(a));
-    textMid(r, m_fTitle, "Music", kMusicCard.x + 72.f, kMusicCard.y + 46.f + dy, kWhite.withAlpha(a));
+    icon(r, "music", kMusicCard.x + 46.f, kMusicCard.y + 46.f + dy, 28.f, ink.withAlpha(a));
+    textMid(r, m_fTitle, "Music", kMusicCard.x + 72.f, kMusicCard.y + 46.f + dy, ink.withAlpha(a));
     const std::string hint = "A Choose    B Back";
     textMid(r, m_fBody, hint, kMusicCard.x + kMusicCard.width - 36.f - measured(m_fBody, hint).x, kMusicCard.y + 46.f + dy,
-            kMuted.withAlpha(0.8f * a));
+            quiet.withAlpha(0.8f * a));
 
     // The record: it turns while the music plays, its glow beats with the bass.
     const nxui::Vec2 c{kMusicCard.x + 190.f, 262.f + dy};
     const float R = 122.f;
-    r.drawCircle(c, R + 10.f + 26.f * m_musicBass, accent(0.10f * a + 0.22f * m_musicBass * a), 64);
+    r.drawCircle(c, R + 10.f + 26.f * m_musicBass, hue(0.10f * a + 0.22f * m_musicBass * a), 64);
     r.drawCircle(c, R + 4.f, nxui::Color(1.f, 1.f, 1.f, 0.10f * a), 64);
     r.drawCircle(c, R, nxui::Color(0.03f, 0.03f, 0.05f, 0.96f * a), 64);
     for (float g = R - 8.f; g > 56.f; g -= 9.f) // its grooves
@@ -7065,74 +9009,97 @@ void CardsActivity::drawMusic(nxui::Renderer& r) {
         const nxui::Vec2 p2{c.x + std::cos(th + 0.28f) * (R - 6.f), c.y + std::sin(th + 0.28f) * (R - 6.f)};
         r.drawTriangle(c, p1, p2, nxui::Color(1.f, 1.f, 1.f, 0.07f * a));
     }
-    r.drawCircle(c, 50.f, accent(a), 48); // its label
-    r.drawCircle(c, 50.f, nxui::Color(1.f, 1.f, 1.f, 0.12f * a), 48);
-    r.drawCircle(c, 42.f, accent(a), 48);
-    const nxui::Vec2 dot{c.x + std::cos(m_musicSpin * 1.0f) * 30.f, c.y + std::sin(m_musicSpin * 1.0f) * 30.f};
-    r.drawCircle(dot, 4.f, nxui::Color(1.f, 1.f, 1.f, 0.6f * a), 16);
-    icon(r, "music", c.x, c.y, 34.f, kWhite.withAlpha(a));
+    // Its label fills the middle, up to the first groove (59): the cover, or the colour with the note.
+    constexpr float kLabel = 56.f;
+    r.drawCircle(c, kLabel, hue(a), 48);
+    r.drawCircle(c, kLabel, nxui::Color(1.f, 1.f, 1.f, 0.12f * a), 48);
+    r.drawCircle(c, kLabel - 6.f, hue(a), 48);
+    const nxui::Texture* recordCover = nullptr;
+#ifdef SWITCHU_MENU
+    if (yt && m_sp.active) {
+        if (const auto cover = m_switubeCovers.find(m_sp.cover); cover != m_switubeCovers.end())
+            recordCover = cover->second.get();
+    }
+#endif
+    if (spot && m_spCover.valid() && !m_sp.coverUrl.empty()) recordCover = &m_spCover; // Spotify's cover, on the label
+    if (recordCover) {
+        r.drawTextureDisc(recordCover, c, kLabel - 1.f, m_musicSpin, kWhite.withAlpha(a));
+    } else {
+        const nxui::Vec2 dot{c.x + std::cos(m_musicSpin) * 40.f, c.y + std::sin(m_musicSpin) * 40.f};
+        r.drawCircle(dot, 5.f, nxui::Color(1.f, 1.f, 1.f, 0.6f * a), 16);
+        icon(r, "music", c.x, c.y, 46.f, md ? m_m3.onPrimary.withAlpha(a) : kWhite.withAlpha(a));
+    }
     r.drawCircle(c, 4.f, nxui::Color(0.03f, 0.03f, 0.05f, a), 16);
-    if (spot && m_spCover.valid() && !m_sp.coverUrl.empty()) // Spotify's cover, over the record
-        r.drawTextureRounded(&m_spCover, {c.x - R, c.y - R, R * 2.f, R * 2.f}, 22.f, nxui::Color(1.f, 1.f, 1.f, a));
 
     // The song.
     const long now = m_audio.playing();
     const auto& titles = m_audio.titles();
     std::string song = m_settings.music && !m_audio.trackName().empty() ? m_audio.trackName() : std::string("Not playing");
+    if (yt) song = !m_sp.track.empty() ? m_sp.track : m_sp.connected ? "Nothing playing" : "Connecting to HomeNX Media...";
     if (spot) song = !m_sp.track.empty() ? m_sp.track : spotifySignedIn() ? std::string("Nothing playing") : m_sp.device;
     const float ts = fitScale(m_fTitle, song, kMusicInfoW, 0.7f);
-    r.drawText(fit(m_fTitle, song, kMusicInfoW, ts), {kMusicInfoX, 150.f + dy}, &m_fTitle, kWhite.withAlpha(a), ts);
+    r.drawText(fit(m_fTitle, song, kMusicInfoW, ts), {kMusicInfoX, 150.f + dy}, &m_fTitle, ink.withAlpha(a), ts);
     std::string sub = tr("HOME music");
     if (now >= 0 && !titles.empty())
         sub += "    " + trf("Song {n} of {total}", {std::to_string(now + 1), std::to_string(titles.size())});
     if (!m_settings.music) sub = "Music is off: play to start it";
+    if (yt) sub = m_sp.active ? m_sp.artist : std::string("Browse music (X)");
     if (spot) sub = m_sp.active ? m_sp.artist : spotifySignedIn() ? std::string("Pick a playlist on the right") : std::string("Spotify, played by Switify");
-    r.drawText(fit(m_fBody, sub, kMusicInfoW), {kMusicInfoX, 194.f + dy}, &m_fBody, kMuted.withAlpha(a));
-    const float length = spot ? m_sp.durationMs / 1000.f : m_audio.duration();
-    const float songAt = spot ? spotifyPos() : m_settings.music ? m_audio.position() : 0.f;
-    const float done = length > 0.f && (spot || m_settings.music) ? clamp01(songAt / length) : 0.f;
+    r.drawText(fit(m_fBody, sub, kMusicInfoW), {kMusicInfoX, 194.f + dy}, &m_fBody, quiet.withAlpha(a));
+    const float length = remote ? m_sp.durationMs / 1000.f : m_audio.duration();
+    const float songAt = yt ? switubePos() : spot ? spotifyPos() : m_settings.music ? m_audio.position() : 0.f;
+    const float done = length > 0.f && (remote || m_settings.music) ? clamp01(songAt / length) : 0.f;
     const nxui::Rect bar{kMusicInfoX, 252.f + dy, kMusicInfoW, 6.f};
-    r.drawRoundedRect(bar, nxui::Color(1.f, 1.f, 1.f, 0.16f * a), 3.f);
-    r.drawRoundedRect({bar.x, bar.y, bar.width * done, bar.height}, accent(a), 3.f);
-    r.drawCircle({bar.x + bar.width * done, bar.y + 3.f}, 7.f, kWhite.withAlpha(a), 20);
-    textMid(r, m_fBody, clockText(songAt), kMusicInfoX, 278.f + dy, kMuted.withAlpha(a), 0.85f);
+    r.drawRoundedRect(bar, track.withAlpha(track.a * a), 3.f);
+    const float shownDone = yt && m_musicSeekDrag && m_musicSeekTargetMs >= 0 && m_sp.durationMs > 0
+        ? clamp01(static_cast<float>(m_musicSeekTargetMs) / m_sp.durationMs) : done;
+    r.drawRoundedRect({bar.x, bar.y, bar.width * shownDone, bar.height}, hue(a), 3.f);
+    r.drawCircle({bar.x + bar.width * shownDone, bar.y + 3.f}, 7.f, ink.withAlpha(a), 20);
+    textMid(r, m_fBody, clockText(songAt), kMusicInfoX, 278.f + dy, quiet.withAlpha(a), 0.85f);
     const std::string total = length > 0.f ? clockText(length) : std::string("-:--");
-    textMid(r, m_fBody, total, kMusicInfoX + kMusicInfoW - measured(m_fBody, total).x * 0.85f, 278.f + dy, kMuted.withAlpha(a), 0.85f);
+    textMid(r, m_fBody, total, kMusicInfoX + kMusicInfoW - measured(m_fBody, total).x * 0.85f, 278.f + dy, quiet.withAlpha(a), 0.85f);
 
     // Its buttons.
     const char* glyphs[5] = {"shuffle", "prev", playing ? "pause" : "play", "next", "repeat"};
     for (int i = 0; i < 5; ++i) {
         const nxui::Vec2 b = musicButton(i, dy);
-        const bool on = spot ? (i == 0 && m_sp.shuffle) || (i == 4 && m_sp.repeat != 0)
+        const bool on = remote ? (i == 0 && m_sp.shuffle) || (i == 4 && m_sp.repeat != 0)
                              : (i == 0 && m_settings.shuffle) || (i == 4 && m_settings.repeat);
         const float d = i == 2 ? 66.f : 48.f;
-        r.drawCircle(b, d * 0.5f, i == 2 ? kWhite.withAlpha(0.94f * a) : on ? accent(0.4f * a) : nxui::Color(1.f, 1.f, 1.f, 0.08f * a), 40);
-        if (m_musicZone == 0 && m_musicCol == i)
-            r.drawRoundedRectOutline({b.x - d * 0.5f - 5.f, b.y - d * 0.5f - 5.f, d + 10.f, d + 10.f}, accent(ring * a), d * 0.5f + 5.f, 2.5f);
-        icon(r, glyphs[i], b.x, b.y, i == 2 ? 30.f : 22.f, i == 2 ? nxui::Color(0.f, 0.f, 0.f, a) : kWhite.withAlpha(a));
+        r.drawCircle(b, d * 0.5f, i == 2 ? (md ? m_m3.primary.withAlpha(a) : kWhite.withAlpha(0.94f * a)) : on ? hue(0.4f * a) : tile.withAlpha(tile.a * a), 40);
+        if (m_musicZone == 0 && m_musicCol == i) { // (Material 3: the ring right on its edge)
+            const float o = md ? 3.f : 5.f;
+            r.drawRoundedRectOutline({b.x - d * 0.5f - o, b.y - d * 0.5f - o, d + 2.f * o, d + 2.f * o}, hue(ring * a), d * 0.5f + o, md ? 3.f : 2.5f);
+        }
+        icon(r, glyphs[i], b.x, b.y, i == 2 ? 30.f : 22.f, i == 2 ? (md ? m_m3.onPrimary.withAlpha(a) : nxui::Color(0.f, 0.f, 0.f, a)) : ink.withAlpha(a));
     }
     // The volume.
     const nxui::Rect vol = musicVolume(dy);
-    icon(r, "speaker", kMusicInfoX + 14.f, vol.y + 4.f, 22.f, kWhite.withAlpha(0.85f * a));
-    r.drawRoundedRect(vol, nxui::Color(1.f, 1.f, 1.f, 0.16f * a), 4.f);
-    const int volume = spot ? std::max(0, m_sp.volume) : m_settings.musicVolume;
+    icon(r, "speaker", kMusicInfoX + 14.f, vol.y + 4.f, 22.f, ink.withAlpha(0.85f * a));
+    r.drawRoundedRect(vol, track.withAlpha(track.a * a), 4.f);
+    const int volume = remote ? std::max(0, m_sp.volume) : m_settings.musicVolume;
     const float v = static_cast<float>(volume) / 100.f;
-    r.drawRoundedRect({vol.x, vol.y, vol.width * v, vol.height}, kWhite.withAlpha(0.9f * a), 4.f);
-    r.drawCircle({vol.x + vol.width * v, vol.y + 4.f}, m_musicZone == 1 ? 11.f : 9.f, kWhite.withAlpha(a), 24);
+    r.drawRoundedRect({vol.x, vol.y, vol.width * v, vol.height}, md ? hue(a) : kWhite.withAlpha(0.9f * a), 4.f);
+    r.drawCircle({vol.x + vol.width * v, vol.y + 4.f}, m_musicZone == 1 ? 11.f : 9.f, ink.withAlpha(a), 24);
     if (m_musicZone == 1)
-        r.drawRoundedRectOutline({vol.x - 10.f, vol.y - 14.f, vol.width + 20.f, 36.f}, accent(ring * a), 18.f, 2.f);
-    const std::string pct = spot && m_sp.volume < 0 ? std::string("-") : std::to_string(volume) + "%";
-    textMid(r, m_fBody, pct, vol.x + vol.width + 18.f, vol.y + 4.f, kMuted.withAlpha(a), 0.9f);
+        r.drawRoundedRectOutline({vol.x - 10.f, vol.y - 14.f, vol.width + 20.f, 36.f}, hue(ring * a), 18.f, 2.f);
+    const std::string pct = remote && m_sp.volume < 0 ? std::string("-") : std::to_string(volume) + "%";
+    textMid(r, m_fBody, pct, vol.x + vol.width + 18.f, vol.y + 4.f, quiet.withAlpha(a), 0.9f);
 
-    // The playlist.
-    r.drawRect({kMusicListX - 22.f, 112.f + dy, 1.f, kMusicListBottom - 100.f}, nxui::Color(1.f, 1.f, 1.f, 0.10f * a));
-    icon(r, "playlist", kMusicListX + 10.f, 106.f + dy, 20.f, kMuted.withAlpha(a));
-    // The rows: HOME's songs, or the Spotify page Switify is on (your library, a playlist).
+    // Track list beside the player controls.
+    const float listTop = yt ? kQueueTop : kMusicListTop;
+    const float rowHeight = yt ? kQueueRowH : kMusicRowH;
+    const float headingY = yt ? kQueueHeading : 106.f;
+    r.drawRect({kMusicListX - 22.f, headingY + 6.f + dy, 1.f, kMusicListBottom - headingY},
+               md ? m_m3.outline.withAlpha(0.4f * a) : nxui::Color(1.f, 1.f, 1.f, 0.10f * a));
+    icon(r, "playlist", kMusicListX + 10.f, headingY + dy, 20.f, quiet.withAlpha(a));
+    // The rows: HOME's songs, Switube's queue, or the Spotify page Switify is on (your library, a playlist).
     std::vector<std::pair<std::string, std::string>> rows; // name, what it is
-    std::string listTitle = "Playlist", listNote;
-    if (!spot) {
+    std::string listTitle = yt ? "YouTube Music" : "Playlist", listNote;
+    if (yt)
+        for (const auto& q : m_sp.queue) rows.push_back({q.title, q.artist});
+    else if (!spot)
         for (const std::string& t : titles) rows.push_back({t, std::string()});
-    }
 #ifdef SWITCHU_MENU
     if (spot) {
         namespace sw = switchu::switify;
@@ -7147,33 +9114,52 @@ void CardsActivity::drawMusic(nxui::Renderer& r) {
         if (pg.state == sw::kBrowseReady && rows.empty()) listNote = !pg.message.empty() ? pg.message : std::string("Nothing here");
     }
 #endif
-    textMid(r, m_fPill, fit(m_fPill, listTitle, kMusicListW - 40.f, 0.9f), kMusicListX + 30.f, 106.f + dy, kMuted.withAlpha(a), 0.9f);
+    textMid(r, m_fPill, fit(m_fPill, listTitle, kMusicListW - 40.f, 0.9f), kMusicListX + 30.f, headingY + dy, ink.withAlpha(a), 0.9f);
     const int songs = static_cast<int>(rows.size());
     if (!listNote.empty())
-        textMid(r, m_fBody, fit(m_fBody, listNote, kMusicListW - 10.f, 0.9f), kMusicListX + 10.f, 152.f + dy, kWhite.withAlpha(0.85f * a), 0.9f);
-    const float want = std::clamp(m_musicRow * kMusicRowH - (kMusicListBottom - kMusicListTop) * 0.5f + kMusicRowH * 0.5f, 0.f,
-                                  std::max(0.f, songs * kMusicRowH - (kMusicListBottom - kMusicListTop)));
-    m_musicListScroll += (want - m_musicListScroll) * 0.25f;
-    r.pushClipRect({kMusicListX - 6.f, kMusicListTop + dy, kMusicListW + 12.f, kMusicListBottom - kMusicListTop});
+        textMid(r, m_fBody, fit(m_fBody, listNote, kMusicListW - 10.f, 0.9f), kMusicListX + 10.f, 152.f + dy, ink.withAlpha(0.85f * a), 0.9f);
+    if (yt) {
+        textMid(r, m_fBody, "Queue", kMusicListX, headingY + 28.f + dy, quiet.withAlpha(a), 0.9f);
+        textMid(r, m_fBody, "Playlists", kMusicListX + 164.f, headingY + 28.f + dy, hue(a), 0.82f);
+        const std::string browse = "X Browse";
+        textMid(r, m_fBody, browse, kMusicListX + kMusicListW - measured(m_fBody, browse).x * 0.85f,
+                headingY + 28.f + dy, hue(a), 0.85f);
+        if (songs == 0)
+            textMid(r, m_fBody, "Queue is empty", kMusicListX + 8.f, listTop + 20.f + dy, quiet.withAlpha(a), 0.9f);
+        const std::string queueHint = "Y Remove   R Auto-next: " + std::string(m_sp.autoAdvance ? "On" : "Off");
+        textMid(r, m_fBody, queueHint, kMusicListX + kMusicListW * 0.5f, kMusicListBottom - 10.f + dy,
+                quiet.withAlpha(0.78f * a), 0.72f);
+    }
+    const float listHeight = kMusicListBottom - listTop;
+    const float want = std::clamp(m_musicRow * rowHeight - listHeight * 0.5f + rowHeight * 0.5f, 0.f,
+                                  std::max(0.f, songs * rowHeight - listHeight));
+    m_musicListScroll = std::clamp(m_musicListScroll, 0.f, std::max(0.f, songs * rowHeight - listHeight));
+    if (!m_musicListManualScroll) m_musicListScroll += (want - m_musicListScroll) * 0.25f;
+    r.pushClipRect({kMusicListX - 6.f, listTop + dy, kMusicListW + 12.f, listHeight});
     for (int i = 0; i < songs; ++i) {
-        const nxui::Rect row{kMusicListX, kMusicListTop + dy + i * kMusicRowH - m_musicListScroll, kMusicListW, kMusicRowH - 6.f};
-        if (row.y + row.height < kMusicListTop + dy || row.y > kMusicListBottom + dy) continue;
-        const bool current = spot ? !m_sp.track.empty() && rows[(size_t)i].first == m_sp.track : i == now && m_settings.music;
+        const nxui::Rect row{kMusicListX, listTop + dy + i * rowHeight - m_musicListScroll, kMusicListW, rowHeight - 6.f};
+        if (row.y + row.height < listTop + dy || row.y > kMusicListBottom + dy) continue;
+        const bool current = yt ? m_sp.active && i == m_sp.queueIndex
+                           : spot ? !m_sp.track.empty() && rows[(size_t)i].first == m_sp.track : i == now && m_settings.music;
         const bool chosen = m_musicZone == 2 && m_musicRow == i;
-        if (current || chosen) r.drawRoundedRect(row, nxui::Color(1.f, 1.f, 1.f, (chosen ? 0.12f : 0.06f) * a), 14.f);
-        if (chosen) r.drawRoundedRectOutline(row, accent(ring * a), 14.f, 2.f);
+        if (current || chosen) r.drawRoundedRect(row, md ? m_m3.secondaryC.withAlpha((chosen ? 1.f : 0.55f) * a) : nxui::Color(1.f, 1.f, 1.f, (chosen ? 0.12f : 0.06f) * a), 14.f);
+        if (chosen) r.drawRoundedRectOutline(row, hue(ring * a), 14.f, 2.f);
         const float cy = row.y + row.height * 0.5f;
-        textMid(r, m_fBody, std::to_string(i + 1), row.x + 12.f, cy, kMuted.withAlpha(0.7f * a), 0.9f);
-        const auto& [name, what] = rows[(size_t)i];
-        textMid(r, m_fPill, fit(m_fPill, name, row.width - 80.f, 0.9f), row.x + 38.f, what.empty() ? cy : cy - 8.f,
-                current ? accent(a) : kWhite.withAlpha(a), 0.9f);
-        if (!what.empty())
-            textMid(r, m_fBody, fit(m_fBody, what, row.width - 80.f, 0.75f), row.x + 38.f, cy + 11.f, kMuted.withAlpha(0.75f * a), 0.75f);
+        const auto& [title, what] = rows[(size_t)i];
+        const bool hasArtist = !what.empty();
+        textMid(r, m_fBody, std::to_string(i + 1), row.x + 10.f, cy, quiet.withAlpha(0.7f * a), 0.8f);
+        textMid(r, m_fPill, fit(m_fPill, title, row.width - (yt ? 94.f : 80.f), 0.9f), row.x + 36.f, cy - (hasArtist ? 9.f : 0.f),
+                current ? hue(a) : ink.withAlpha(a), 0.9f);
+        if (hasArtist)
+            textMid(r, m_fBody, fit(m_fBody, what, row.width - 80.f, 0.78f),
+                    row.x + 36.f, cy + 11.f, quiet.withAlpha(a), 0.78f);
         if (current) // little bars that move with it
             for (int k = 0; k < 3; ++k) {
                 const float h = 6.f + 14.f * (playing ? m_viz[(size_t)(4 + k * 9)] : 0.15f);
-                r.drawRoundedRect({row.x + row.width - 34.f + k * 8.f, cy + 9.f - h, 5.f, h}, accent(a), 2.f);
+                r.drawRoundedRect({row.x + row.width - 34.f + k * 8.f, cy + 9.f - h, 5.f, h}, hue(a), 2.f);
             }
+        if (yt && !m_sp.queue.empty())
+            textMid(r, m_fBody, "×", row.x + row.width - 18.f, cy, chosen ? ink.withAlpha(a) : quiet.withAlpha(0.8f * a), 1.2f);
     }
     r.popClipRect();
 
@@ -7184,7 +9170,7 @@ void CardsActivity::drawMusic(nxui::Renderer& r) {
         const float lv = m_viz[(size_t)i];
         const float h = 4.f + 118.f * lv;
         const nxui::Rect b{left + i * step + 3.f, baseY - h, bw, h};
-        const nxui::Color col = nxui::Color::lerp(accent(1.f), kWhite, lv * 0.45f);
+        const nxui::Color col = nxui::Color::lerp(hue(1.f), ink, lv * 0.45f);
         r.drawRoundedRect(b, col.withAlpha((0.55f + 0.45f * lv) * a), std::min(bw * 0.5f, 5.f));
         r.drawRoundedRect({b.x, baseY + 6.f, bw, h * 0.28f}, col.withAlpha(0.14f * a), std::min(bw * 0.5f, 4.f));
     }
@@ -7430,7 +9416,19 @@ void CardsActivity::buildSettings() {
     look.rows.push_back(choice("Home layout", [this]() { return std::string(layout::name(layout::current(m_settings))); },
         [this](int d) { setLayout(layout::next(layout::current(m_settings), d)); },
         "Cards, Wheel, Grid, Channels or the cross view. Y on HOME changes it too"));
-    look.rows.push_back(choice("Highlight colour",
+    look.rows.push_back(choice("Style", [this]() { return std::string(kStyleNames[std::clamp(m_settings.style, 0, kStyles - 1)]); },
+        [this, save](int d) {
+            m_settings.style = (m_settings.style + d + kStyles) % kStyles;
+            applyLayout(m3(), halo());
+            save();
+        }, "Material 3: a rail, big round shapes and the colours of the chosen game"));
+    look.rows.push_back(choice("Layout", [this]() { return std::string(halo() ? "Halo" : "Default"); },
+        [this, save](int) {
+            m_settings.layout = halo() ? 0 : 1;
+            applyLayout(m3(), halo());
+            save();
+        }, "Halo: the chosen game in the middle, the others either side"));
+    if (!m3()) look.rows.push_back(choice("Highlight colour", // (Material 3 and Soft: the game's colour)
         [this]() { return std::string(kAccents[std::clamp(m_settings.accent, 0, kAccentCount - 1)].name); },
         [this, save](int d) {
             m_settings.accent = (m_settings.accent + d + kAccentCount) % kAccentCount;
@@ -7456,7 +9454,7 @@ void CardsActivity::buildSettings() {
             m_settings.launchStyle = (m_settings.launchStyle + d + kLaunchStyles) % kLaunchStyles;
             save();
         }, "When a game starts"));
-    look.rows.push_back(choice("Glass", [this]() { return std::string(kGlassNames[std::clamp(m_settings.glass, 0, 2)]); },
+    if (!m3()) look.rows.push_back(choice("Glass", [this]() { return std::string(kGlassNames[std::clamp(m_settings.glass, 0, 2)]); },
         [this, save](int d) { m_settings.glass = (m_settings.glass + d + 3) % 3; save(); }, "Buttons, the bar and the panel"));
     look.rows.push_back(toggle("Animations", [this]() { return m_settings.motion; },
         [this, save]() { m_settings.motion = !m_settings.motion; save(); }));
@@ -7476,32 +9474,39 @@ void CardsActivity::buildSettings() {
         [this, save](int v) { m_settings.haze = v * 80 / 100; save(); }, "A haze over the game's art"));
     look.rows.push_back(toggle("Moving background", [this]() { return m_settings.bgMotion; },
         [this, save]() { m_settings.bgMotion = !m_settings.bgMotion; save(); }, "The art drifts slowly"));
-    look.rows.push_back(choice("Clock", [this]() { return std::string(m_settings.clock24 ? "24-hour" : "12-hour"); },
-        [this, save](int) {
-            m_settings.clock24 = !m_settings.clock24;
-            m_clock24 = m_settings.clock24;
-            refreshStatusNow();
-            save();
-        }));
-    look.rows.push_back(toggle("Free space in the bar", [this]() { return m_settings.showFree; },
-        [this, save]() { m_settings.showFree = !m_settings.showFree; save(); }));
-    look.rows.push_back(toggle("Temperature in the bar", [this]() { return m_settings.showTemp; },
-        [this, save]() { m_settings.showTemp = !m_settings.showTemp; save(); },
-        "Red, and a warning, when the Switch gets hot"));
-    look.rows.push_back(toggle("Nextendo players", [this]() { return m_settings.players; },
-        [this, save]() { m_settings.players = !m_settings.players; save(); }, "Green dots on games played online now"));
+    // The bar's extras in one place (four rows of Look before).
+    MenuItem bar = action("Status bar", [this, save]() {
+        std::vector<MenuItem> items;
+        items.push_back(choice("Clock", [this]() { return std::string(m_settings.clock24 ? "24-hour" : "12-hour"); },
+            [this, save](int) {
+                m_settings.clock24 = !m_settings.clock24;
+                m_clock24 = m_settings.clock24;
+                refreshStatusNow();
+                save();
+            }));
+        items.push_back(toggle("Free space in the bar", [this]() { return m_settings.showFree; },
+            [this, save]() { m_settings.showFree = !m_settings.showFree; save(); }));
+        items.push_back(toggle("Temperature in the bar", [this]() { return m_settings.showTemp; },
+            [this, save]() { m_settings.showTemp = !m_settings.showTemp; save(); },
+            "Red, and a warning, when the Switch gets hot"));
+        items.push_back(toggle("Nextendo players", [this]() { return m_settings.players; },
+            [this, save]() { m_settings.players = !m_settings.players; save(); }, "Green dots on games played online now"));
+        openMenu("Status bar", std::move(items));
+    });
+    bar.detail = "The clock, free space, temperature and Nextendo players";
+    look.rows.push_back(std::move(bar));
 #ifdef SWITCHU_MENU
     { // Read when HOME starts (HomeNX's main.cpp): 1920x1080 when docked.
         std::string want;
-        std::getline(std::ifstream("sdmc:/config/SwitchU/resolution.txt"), want);
+        std::getline(std::ifstream("sdmc:/config/CardsNX/resolution.txt"), want);
         m_tv1080 = want.rfind("1080", 0) == 0;
     }
     look.rows.push_back(choice("TV resolution", [this]() { return std::string(m_tv1080 ? "1080p" : "720p"); },
         [this](int) {
             m_tv1080 = !m_tv1080;
             std::error_code ec;
-            if (m_tv1080) std::ofstream("sdmc:/config/SwitchU/resolution.txt") << "1080";
-            else std::filesystem::remove("sdmc:/config/SwitchU/resolution.txt", ec);
+            if (m_tv1080) std::ofstream("sdmc:/config/CardsNX/resolution.txt") << "1080";
+            else std::filesystem::remove("sdmc:/config/CardsNX/resolution.txt", ec);
             say(m_tv1080 ? "1080p on the TV from the next time HOME opens (handheld stays 720p)."
                          : "720p from the next time HOME opens.");
         }, "Sharper on a TV; 720p is lighter for the console"));
@@ -7652,9 +9657,18 @@ void CardsActivity::buildSettings() {
                 if (m_settings.lockMusic) {
                     m_musicPausedForLock = false;
                     m_audio.resume();
+                    if (m_switubePausedForLock) switubeDo(Switube::Cmd::Resume);
+                    m_switubePausedForLock = false;
+                    m_switubePausePendingForLock = false;
                 } else {
                     m_audio.pause();
                     m_musicPausedForLock = true;
+#ifdef SWITCHU_MENU
+                    m_switubePausePendingForLock = true;
+                    m_switube.start();
+                    m_switube.setWatching(true);
+                    m_spWatch = true;
+#endif
                 }
             }
         },
@@ -7711,13 +9725,41 @@ void CardsActivity::buildSettings() {
 
     Section sound{"Sound", "music", {}};
 #ifdef SWITCHU_MENU
-    sound.rows.push_back(choice("Music player", [this]() { return std::string(m_settings.spotify ? "Spotify (Switify)" : "HOME music"); },
-        [this, save](int) {
-            m_settings.spotify = !m_settings.spotify;
-            if (!m_settings.spotify && m_switify.nowPlaying().playing) m_switify.send(switchu::switify::IpcCommand::Pause); // one at a time
+    // The music player's source: HOME's songs, Spotify (Switify, homenx) or YouTube Music (Switube, CardsNX).
+    sound.rows.push_back(choice("Music player", [this]() {
+            return std::string(m_settings.switube ? "YouTube Music" : m_settings.spotify ? "Spotify (Switify)" : "HOME music");
+        },
+        [this, save](int d) {
+            const int now = m_settings.switube ? 2 : m_settings.spotify ? 1 : 0;
+            const int next = (now + (d < 0 ? 2 : 1)) % 3;
+            if (now == 1 && next != 1 && m_switify.nowPlaying().playing)
+                m_switify.send(switchu::switify::IpcCommand::Pause); // one at a time
+            if (now == 2 && next != 2 && m_yt.playing) m_switube.command(Switube::Cmd::Pause);
+            m_settings.spotify = next == 1;
+            m_settings.switube = next == 2;
+            m_sp = {}; // (the other source's song isn't shown)
             m_audio.setMusic(homeMusic(), m_settings.musicVolume);
             save();
-        }, "Spotify: played by the console through Switify, in HOME and over games (Premium; sign in once in the Switify app)"));
+        }, "Spotify: played by the console through Switify (Premium; sign in once in the Switify app). "
+           "YouTube Music: downloads can keep playing while you play a game"));
+    sound.rows.push_back(action("Browse YouTube Music", [this, save]() {
+        if (m_settings.spotify && m_switify.nowPlaying().playing) m_switify.send(switchu::switify::IpcCommand::Pause);
+        m_settings.spotify = false;
+        m_settings.switube = true;
+        m_audio.setMusic(homeMusic(), m_settings.musicVolume);
+        save();
+        m_sheetOpen = false;
+        openSwitubeBrowse(true);
+    }));
+    sound.rows.push_back(action("Downloads", [this, save]() {
+        if (m_settings.spotify && m_switify.nowPlaying().playing) m_switify.send(switchu::switify::IpcCommand::Pause);
+        m_settings.spotify = false;
+        m_settings.switube = true;
+        m_audio.setMusic(homeMusic(), m_settings.musicVolume);
+        save();
+        m_sheetOpen = false;
+        openSwitubeBrowse(false);
+    }));
 #endif
     sound.rows.push_back(toggle("Music", [this]() { return m_settings.music; }, [this, save]() {
         m_settings.music = !m_settings.music;
@@ -7762,6 +9804,12 @@ void CardsActivity::buildSettings() {
         m_audio.setRepeat(m_settings.repeat);
         save();
     }, "Play the same song again"));
+#ifdef SWITCHU_MENU
+    sound.rows.push_back(toggle("Music in games", [this]() { return m_settings.musicInGames; }, [this, save]() {
+        m_settings.musicInGames = !m_settings.musicInGames;
+        save();
+    }, "YouTube Music keeps playing when a game starts"));
+#endif
     sound.rows.push_back(toggle("Sounds", [this]() { return m_settings.sounds; }, [this, save]() {
         m_settings.sounds = !m_settings.sounds;
         m_audio.setSounds(m_settings.sounds, m_settings.soundVolume);
@@ -7827,6 +9875,30 @@ void CardsActivity::buildSettings() {
         m_sheetOpen = false;
         openSocial();
         if (m_social) m_social->showAddFriend();
+    }));
+    // Discord: the game you're playing on your profile (HOME's daemon shows it during games). Hidden
+    // while the daemon's side is off (it crashed HOME, 2026-11-28).
+    net.rows.push_back(toggle("Show what I'm playing on Discord", []() {
+            std::ifstream f("sdmc:/config/CardsNX/presence.json");
+            std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+            return text.find("\"enabled\":true") != std::string::npos;
+        }, [this]() {
+            std::ifstream f("sdmc:/config/CardsNX/presence.json");
+            std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+            f.close();
+            const bool on = text.find("\"enabled\":true") == std::string::npos;
+            std::ofstream("sdmc:/config/CardsNX/presence.json", std::ios::trunc) << (on ? "{\"enabled\":true}\n" : "{\"enabled\":false}\n");
+            if (on) say("Your Discord profile shows the game you're playing (with your HomeNX Discord account).");
+        }, "The game, its icon and how long, while you play. Discord's rules don't allow it: your account, your risk"));
+    // The companion web app: this Switch on your phone (HOME's daemon keeps it connected).
+    net.rows.push_back(toggle("Companion app", []() { return companionOn(); }, [this]() {
+        const bool on = !companionOn();
+        setCompanion(on);
+        if (on) openCompanionQr();
+    }, "Your Switch on your phone: what's playing, the battery and your games"));
+    net.rows.push_back(action("Pair a phone", [this]() {
+        setCompanion(true);
+        openCompanionQr();
     }));
 #endif
     m_sheet.push_back(std::move(net));
@@ -8141,6 +10213,15 @@ void CardsActivity::buildSettings() {
     MenuItem report = action("Make a bug report", [this]() { openBugReport(); });
     report.detail = "The logs go to the HomeNX Discord's #log-reports, with your note";
     about.rows.push_back(std::move(report));
+    about.rows.push_back(action("Show the intro again", [this]() {
+        m_sheetOpen = false;
+        m_introOpen = true;
+        m_introPage = 0;
+        m_introIn = m_settings.motion ? 0.f : 1.f;
+        m_introRows.clear();
+        enterIntroStep();
+        m_audio.play("show_modal");
+    }));
     MenuItem tabs = action("Settings tab order", [this]() {
         m_sheetOpen = false;
         openSheetOrder();
@@ -8819,10 +10900,15 @@ void CardsActivity::drawMessage(nxui::Renderer& r) {
         const float w = std::max(measured(m_fBody, first).x, measured(m_fBody, second).x) + 44.f;
         const float h = second.empty() ? 42.f : 68.f;
         const nxui::Rect pill{640.f - w * 0.5f, 450.f + 10.f * (1.f - a) - (h - 42.f) * 0.5f - (m_moving ? 52.f : 0.f), w, h};
-        frost(r, pill, 21.f, nxui::Color(0.06f, 0.07f, 0.10f, 0.75f * a));
-        r.drawRoundedRectOutline(pill, nxui::Color(1.f, 1.f, 1.f, 0.15f * a), 21.f, 1.5f);
-        textMid(r, m_fBody, first, pill.x + 22.f, pill.y + (second.empty() ? 21.f : 22.f), kWhite.withAlpha(a));
-        if (!second.empty()) textMid(r, m_fBody, second, pill.x + 22.f, pill.y + 46.f, kWhite.withAlpha(a));
+        if (m3()) { // Material 3: a snackbar, the surface's colours the other way round
+            r.drawRoundedRect(pill, m_m3.onSurface.withAlpha(a), 10.f);
+        } else {
+            frost(r, pill, 21.f, nxui::Color(0.06f, 0.07f, 0.10f, 0.75f * a));
+            r.drawRoundedRectOutline(pill, nxui::Color(1.f, 1.f, 1.f, 0.15f * a), 21.f, 1.5f);
+        }
+        const nxui::Color ink = (m3() ? m_m3.surface : kWhite).withAlpha(a);
+        textMid(r, m_fBody, first, pill.x + 22.f, pill.y + (second.empty() ? 21.f : 22.f), ink);
+        if (!second.empty()) textMid(r, m_fBody, second, pill.x + 22.f, pill.y + 46.f, ink);
     }
 }
 
@@ -9014,42 +11100,74 @@ void CardsActivity::drawTask(nxui::Renderer& r) {
     if (m_task == Task::None) return;
     const TaskView v = taskView();
     const float a = easeOut(m_taskIn);
+    const bool md = m3();
+    const nxui::Color ink = md ? m_m3.onSurface : kWhite, quiet = md ? m_m3.onSurfaceVar : kMuted;
+    const nxui::Color hue = md ? m_m3.primary : accent();
+    const float motion = m_settings.motion ? 1.f : 0.f;
     r.drawRect({0.f, 0.f, 1280.f, 720.f}, nxui::Color(0.f, 0.f, 0.f, 0.5f * a));
     const nxui::Rect box = scaled(kTaskBox, 0.94f + 0.06f * a);
     r.drawRoundedRect({box.x - 4.f, box.y + 12.f, box.width + 8.f, box.height + 4.f}, nxui::Color(0.f, 0.f, 0.f, 0.3f * a),
                       32.f); // its shadow
-    frost(r, box, 28.f, nxui::Color(0.10f, 0.11f, 0.15f, 0.9f * a));
-    r.drawRoundedRectOutline(box, nxui::Color(1.f, 1.f, 1.f, 0.14f * a), 28.f, 1.5f);
-    r.drawGradientRect({box.x + 2.f, box.y + 2.f, box.width - 4.f, 80.f}, nxui::Color(1.f, 1.f, 1.f, 0.06f * a),
-                       nxui::Color(1.f, 1.f, 1.f, 0.f)); // a sheen
+    frost(r, box, md ? 40.f : 28.f, nxui::Color(0.10f, 0.11f, 0.15f, 0.9f * a));
+    if (!md) {
+        r.drawRoundedRectOutline(box, nxui::Color(1.f, 1.f, 1.f, 0.14f * a), 28.f, 1.5f);
+        r.drawGradientRect({box.x + 2.f, box.y + 2.f, box.width - 4.f, 80.f}, nxui::Color(1.f, 1.f, 1.f, 0.06f * a),
+                           nxui::Color(1.f, 1.f, 1.f, 0.f)); // a sheen
+    }
     const float left = box.x + 34.f, textW = box.width - 68.f;
-    // What it is: its tile and name.
-    const nxui::Rect tile{left, box.y + 28.f, 56.f, 56.f};
-    r.drawRoundedRect(tile, sectionTint(v.icon).withAlpha(a), 16.f);
-    icon(r, v.icon, tile.x + 28.f, tile.y + 28.f, 32.f, kWhite.withAlpha(a));
-    textMid(r, m_fTitle, v.title, tile.x + 74.f, tile.y + 28.f, kWhite.withAlpha(a));
-    // Where it's got to, the bar, then the details.
-    float y = box.y + 136.f;
+    // What it is: its icon in a slowly turning shape, ripples going out from it while it works.
+    const float cx = left + 34.f, cy = box.y + 66.f, spin = motion * m_decoTime * 0.3f;
+    r.pushClipRect(box);
+    for (int i = 0; i < 2 && motion > 0.f; ++i) {
+        const float t = std::fmod(m_decoTime * 0.45f + 0.5f * static_cast<float>(i), 1.f);
+        const float rad = 34.f + 46.f * easeOut(t);
+        r.drawRoundedRectOutline({cx - rad, cy - rad, rad * 2.f, rad * 2.f}, hue.withAlpha(0.35f * (1.f - t) * a), rad, 2.f);
+    }
+    r.popClipRect();
+    if (md) {
+        drawBumpy(r, cx, cy, 34.f, 8, 0.09f, m_m3.primaryC.withAlpha(a), spin);
+        icon(r, v.icon, cx, cy, 34.f, m_m3.onPrimaryC.withAlpha(a));
+    } else {
+        r.drawCircle({cx, cy}, 34.f, sectionTint(v.icon).withAlpha(a), 48);
+        icon(r, v.icon, cx, cy, 34.f, kWhite.withAlpha(a));
+    }
+    if (md && m_headFont) textMid(r, m_fHead, fit(m_fHead, v.title, textW - 90.f, 0.8f), cx + 56.f, cy, ink.withAlpha(a), 0.8f);
+    else textMid(r, m_fTitle, v.title, cx + 56.f, cy, ink.withAlpha(a));
+    // Where it's got to, the line, then the details.
+    float y = box.y + 150.f;
     for (const std::string& line : wrap(m_fLabel, v.status, textW)) {
-        textMid(r, m_fLabel, line, left, y, kWhite.withAlpha(a));
+        textMid(r, m_fLabel, line, left, y, ink.withAlpha(a));
         y += 38.f;
     }
     if (v.progress >= 0.f) {
-        const nxui::Rect bar{left, y, textW, 14.f};
-        r.drawRoundedRect(bar, nxui::Color(1.f, 1.f, 1.f, 0.12f * a), 7.f);
-        r.drawRoundedRect({bar.x, bar.y, std::max(14.f, bar.width * std::clamp(v.progress, 0.f, 1.f)), bar.height}, accent(a), 7.f);
-        y += 44.f;
+        // The done part a wave (moving while it works), the rest a flat track, a dot at the end.
+        const float p = std::clamp(v.progress, 0.f, 1.f), x0 = left + 4.f, x1 = left + textW - 4.f, ly = y + 6.f;
+        const float split = x0 + (x1 - x0) * p, phase = motion * m_decoTime * 5.f;
+        const nxui::Color track = md ? m_m3.secondaryC : nxui::Color(1.f, 1.f, 1.f, 0.14f);
+        if (x1 - split > 14.f) r.drawRoundedRect({split + 10.f, ly - 3.f, x1 - split - 10.f, 6.f}, track.withAlpha(track.a * a), 3.f);
+        r.drawCircle({x1, ly}, 3.f, hue.withAlpha(a), 12);
+        nxui::Vec2 prev{x0, ly + 5.f * std::sin(phase)};
+        r.drawCircle(prev, 3.f, hue.withAlpha(a), 12);
+        for (float x = x0 + 4.f; x <= split; x += 4.f) {
+            const nxui::Vec2 at{x, ly + 5.f * std::sin((x - x0) / 10.f - phase)};
+            r.drawLine(prev, at, hue.withAlpha(a), 6.f);
+            r.drawCircle(at, 3.f, hue.withAlpha(a), 10); // (round joins)
+            prev = at;
+        }
+        y += 48.f;
     }
     const float detailEnd = box.y + box.height - 96.f;
     for (const std::string& line : wrap(m_fBody, v.detail, textW)) {
         if (y > detailEnd) break;
-        textMid(r, m_fBody, line, left, y, kMuted.withAlpha(a));
+        textMid(r, m_fBody, line, left, y, quiet.withAlpha(a));
         y += 30.f;
     }
     if (!v.button.empty()) {
         const nxui::Rect b = taskButtonRect(box);
-        r.drawRoundedRect(b, accent(a), 18.f);
-        textMid(r, m_fPill, v.button, b.x + (b.width - measured(m_fPill, v.button).x) * 0.5f, b.y + b.height * 0.5f, onAccent(a));
+        if (md) softSurface(r, b, b.height * 0.5f, m_m3.primaryC, a);
+        else r.drawRoundedRect(b, accent(a), 18.f);
+        textMid(r, m_fPill, v.button, b.x + (b.width - measured(m_fPill, v.button).x) * 0.5f, b.y + b.height * 0.5f,
+                md ? m_m3.onPrimaryC.withAlpha(a) : onAccent(a));
     }
     const char* back = m_task == Task::Pairing ? "Stop" : "Back";
     const float hintX = box.x + box.width - 30.f, hintY = box.y + box.height - 52.f;
@@ -9131,8 +11249,8 @@ void CardsActivity::runUpdate() {
         say("NXToggle isn't on the SD card yet.");
         return;
     }
-    std::filesystem::create_directories("sdmc:/config/SwitchU/update", ec);
-    std::ofstream("sdmc:/config/SwitchU/update/autostart") << "1";
+    std::filesystem::create_directories("sdmc:/config/CardsNX/update", ec);
+    std::ofstream("sdmc:/config/CardsNX/update/autostart") << "1";
     openNro(kToggle);
 #endif
 }
@@ -9205,7 +11323,7 @@ void CardsActivity::showNewsItem(int index) {
     if (n.unread && !n.id.empty()) {
         n.unread = false;
         std::error_code ec;
-        std::filesystem::create_directories("sdmc:/config/SwitchU", ec);
+        std::filesystem::create_directories("sdmc:/config/CardsNX", ec);
         std::ofstream(kNewsReadPath, std::ios::app) << n.id << '\n';
     }
     if (n.picture && !m_newsPictures.count(index)) {
@@ -9487,7 +11605,7 @@ void CardsActivity::activateTop(int index) {
                 switchPage(1);
             }
             break;
-        case kTopUser: openUsers(); break;
+        case kTopUser: openProfile(); break; // (CardsNX's profile: every account, Manage)
         case kTopPlayers: openPlayerList(); break;
         case kTopBell: openNotifications(); break;
         case kTopMusic: openMusic(); break;
@@ -9502,7 +11620,12 @@ void CardsActivity::activateBottom(int index) {
     switch (index) {
         case 0: play(); break;
         case 1: openOptions(); break;
-        case 2: switchPage(1); break;
+        case 2: // the grid view
+            m_pageGridOpen = true;
+            m_pageGridIn = 0.f;
+            m_pageGridScroll = std::max(0.f, static_cast<float>(sel() / 7) * (((1152.f - 120.f) / 7.f) * 1.4f + 46.f) - 150.f);
+            m_audio.play("show_modal");
+            break;
         case 3:
 #ifdef SWITCHU_MENU
             if (m_settings.panelApp == "news") {
@@ -9517,6 +11640,12 @@ void CardsActivity::activateBottom(int index) {
             m_settings.save();
             app().requestExit();
 #endif
+            break;
+        case 4: // Material 3's Album button: this game's pictures and videos
+            if (const Game* g = current()) {
+                m_galleryApp = g->id;
+                openGallery(3);
+            }
             break;
         default: break;
     }
@@ -9551,6 +11680,11 @@ void CardsActivity::keepTextCachesSmall() {
         f.trimCache(124, 3u << 20); // (trimCache scales its byte limit too)
     };
     for (nxui::Font* f : {&m_fTitle, &m_fPlay, &m_fLabel, &m_fPill, &m_fBody, &m_fBadge, &m_fCount}) keep(*f);
+    if (m_headFont) { // Material 3's big title: a game's name each, so a short memory (1 MB)
+        const float scale2 = m_fHead.pixelScale() * m_fHead.pixelScale();
+        if (m_fHead.cacheEntryCount() > 40 || m_fHead.cacheBytes() > static_cast<std::size_t>((1u << 20) * scale2))
+            m_fHead.trimCache(28, 3u << 18);
+    }
 #ifdef SWITCHU_MENU
     // Discord, Social and the keyboard draw with HomeNX's font: nothing trimmed
     // its cache, and once full no new channel names or messages showed.
@@ -9567,15 +11701,34 @@ void CardsActivity::keepTextCachesSmall() {
 
 // ---------------------------------------------------------------- input: popups and settings
 
+void CardsActivity::closePopup() {
+#ifdef SWITCHU_MENU
+    if (m_bootMemoryWarning) return;
+#endif
+    if (auto back = std::exchange(m_switubeTrackBack, {})) back();
+    else closeMenu(); // (homenx: what it showed fades out)
+}
+
 bool CardsActivity::updatePopup() {
     if (m_menu.empty()) return false;
+    if (m_menuSel >= 0 && m_menuSel < static_cast<int>(m_menu.size()) &&
+        m_menu[m_menuSel].songOptions && app().input().isDown(nxui::Button::X)) {
+        auto open = m_menu[m_menuSel].songOptions;
+        open();
+        return true;
+    }
     listInput(m_menu, m_menuSel, [this]() {
-        closeMenu(); // (a list it opens clears the ghost)
+        closePopup(); // (a list it opens clears the ghost)
         m_menuBack = nullptr;
     }, [this]() {
+        if (m_switubeTrackBack) { // (YouTube Music's lists: back to the one before)
+            m_menuBack = nullptr;
+            closePopup();
+            return;
+        }
         auto back = std::move(m_menuBack); // (B: the list before, when there is one)
         m_menuBack = nullptr;
-        closeMenu();
+        closePopup();
         if (back) back();
     });
     return true;
@@ -9645,7 +11798,7 @@ float CardsActivity::sheetRowY(const std::vector<MenuItem>& rows, size_t index) 
     return y;
 }
 
-bool CardsActivity::updateSheet(float) {
+bool CardsActivity::updateSheet(float dt) {
     auto& in = app().input();
     using B = nxui::Button;
     if (m_sheet.empty()) return false;
@@ -9662,10 +11815,20 @@ bool CardsActivity::updateSheet(float) {
         m_sheetRowsIn = m_settings.motion ? 0.f : 1.f;
         m_audio.play("tab_transition");
     };
-    const bool up = in.isDown(B::DUp) || in.isDown(B::LStickU);
-    const bool down = in.isDown(B::DDown) || in.isDown(B::LStickD);
+    bool up = in.isDown(B::DUp) || in.isDown(B::LStickU);
+    bool down = in.isDown(B::DDown) || in.isDown(B::LStickD);
     const bool left = in.isDown(B::DLeft) || in.isDown(B::LStickL);
     const bool right = in.isDown(B::DRight) || in.isDown(B::LStickR);
+    // Held: after a moment it keeps going, as the cards do.
+    const bool upHeld = in.isHeld(B::DUp) || in.isHeld(B::LStickU), downHeld = in.isHeld(B::DDown) || in.isHeld(B::LStickD);
+    if (up || down) {
+        m_sheetRepeat = 0.38f;
+    } else if (upHeld != downHeld && (m_sheetRepeat -= dt) <= 0.f) {
+        m_sheetRepeat = 0.07f;
+        up = upHeld;
+        down = downHeld;
+    }
+    if (up || down || left || right) m_sheetFree = false; // (the chosen row leads the list again)
     if (in.isDown(B::L) || in.isDown(B::ZL)) goSection(m_sheetSec - 1);
     if (in.isDown(B::R) || in.isDown(B::ZR)) goSection(m_sheetSec + 1);
     if (in.isDown(B::B)) {
@@ -9731,9 +11894,44 @@ bool CardsActivity::updateSheet(float) {
 bool CardsActivity::handleTouch() {
     auto& in = app().input();
     if (m_pickOpen) return pickerTouch(); // (over Settings too)
+    if (m_profileOpen) { // the profile: its buttons; a tap beside it closes it
+        if (in.touchUp()) {
+            const float x = in.touchX(), y = in.touchY();
+            int hit = -1, account = -1;
+            for (int i = 0; i < profileButtons(); ++i)
+                if (profileButtonRect(i, profileButtons()).contains(x, y)) hit = i;
+            for (int i = 0; i < static_cast<int>(m_profileUsers.size()); ++i)
+                if (profileAccountRect(i, static_cast<int>(m_profileUsers.size())).contains(x, y)) account = i;
+            if (account >= 0) {
+                m_profileRow = 0;
+                m_profileUser = account;
+                profileAccount(account);
+            } else if (hit >= 0) {
+                m_profileRow = 1;
+                m_profileSel = hit;
+                profileButton(hit);
+            } else if (!kProfileBox.contains(x, y)) {
+                m_profileOpen = false;
+                m_audio.play("hide_modal");
+            }
+        }
+        return in.isTouching() || in.touchUp();
+    }
+    if (m_trophyOpen) { // Achievements: a tap beside it closes it
+        if (in.touchUp() && !kTrophyBox.contains(in.touchX(), in.touchY())) {
+            m_trophyOpen = false;
+            m_audio.play("hide_modal");
+        }
+        return in.isTouching() || in.touchUp();
+    }
     if (m_spQrOpen) { // a tap closes the Spotify sign-in
         if (!in.touchUp()) return in.isTouching();
         closeSpotifyQr();
+        return true;
+    }
+    if (m_qrOpen) { // a tap closes the companion app's code
+        if (!in.touchUp()) return in.isTouching();
+        closeCompanionQr();
         return true;
     }
     const float x = in.touchX(), y = in.touchY();
@@ -9774,7 +11972,26 @@ bool CardsActivity::handleTouch() {
         return in.isTouching() || in.touchUp();
     }
     if (m_sheetOpen) {
+        if (in.touchDown()) {
+            m_sheetDragY = y;
+            m_sheetDragFrom = m_sheetScroll;
+            m_sheetDragging = false;
+        }
+        if (in.isTouching() && x >= kRowsX - 10.f && kSheet.contains(x, y)) { // dragging the rows: they follow
+            if (!m_sheetDragging && std::abs(y - m_sheetDragY) > 12.f) m_sheetDragging = true;
+            if (m_sheetDragging) {
+                auto& rows = m_sheet[(size_t)m_sheetSec].rows;
+                const float most = std::max(0.f, sheetRowY(rows, rows.size()) - (kRowsBottom - kSheetTop));
+                m_sheetScroll = std::clamp(m_sheetDragFrom - (y - m_sheetDragY), 0.f, most);
+                m_sheetFree = true;
+            }
+            return true;
+        }
         if (!in.touchUp()) return in.isTouching();
+        if (m_sheetDragging) { // (let go after a drag: nothing chosen)
+            m_sheetDragging = false;
+            return true;
+        }
         if (!kSheet.contains(x, y)) {
             m_sheetOpen = false;
             m_audio.play("hide_modal");
@@ -9816,19 +12033,31 @@ bool CardsActivity::handleTouch() {
         if (!in.touchUp()) return in.isTouching();
         nxui::Rect box;
         float rowH = 56.f;
-        popupGeometry(m_menu.size(), box, rowH);
+        popupGeometry(m_menu.size(), box, rowH, m_switubeBrowseOpen);
+        if (m_switubeBrowseOpen && box.contains(in.touchStartX(), in.touchStartY()) &&
+            std::abs(in.touchDeltaY()) > rowH * 0.55f) {
+            const int rows = static_cast<int>(std::round(in.touchDeltaY() / rowH));
+            m_menuSel = std::clamp(m_menuSel - rows, 0, static_cast<int>(m_menu.size()) - 1);
+            return true;
+        }
         if (!box.contains(x, y)) {
-            closeMenu();
+            closePopup();
             m_audio.play("hide_modal");
             return true;
         }
-        const int top = static_cast<int>(popupTop(m_menu.size(), m_menuSel));
+        const auto visibleRows = m_switubeBrowseOpen ? kMusicPopupRows : kPopupRows;
+        const int top = static_cast<int>(popupTop(m_menu.size(), m_menuSel, visibleRows));
         const int shownRow = static_cast<int>((y - box.y - 66.f) / rowH), row = top + shownRow;
-        if (y < box.y + 66.f || shownRow >= static_cast<int>(kPopupRows) || row < 0 || row >= static_cast<int>(m_menu.size()))
+        if (y < box.y + 66.f || shownRow >= static_cast<int>(visibleRows) || row < 0 || row >= static_cast<int>(m_menu.size()))
             return true;
         m_menuSel = row;
         MenuItem& item = m_menu[(size_t)row];
         const nxui::Rect r{box.x + 14.f, box.y + 66.f + rowH * static_cast<float>(shownRow), box.width - 28.f, rowH - 6.f};
+        if (item.songOptions && x >= r.x + r.width - 80.f) {
+            auto open = item.songOptions;
+            open();
+            return true;
+        }
         if (tapRow(item, r, r.x + r.width - 18.f - 150.f, 150.f) && item.run) {
             auto run = item.run;
             armBackToList(item);
@@ -9906,7 +12135,8 @@ bool CardsActivity::handleTouch() {
     if (m_chanOpen) return channelTouch(x, y);
     if (m_settings.xmbView && y >= 95.f) return crossTouch(x, y); // (the bar: as always, below)
     if (in.touchDown()) {
-        m_touchOnCards = y > 100.f && y < (gridOn() || noPanel() ? 690.f : 490.f);
+        m_touchOnCards = m3() ? !m_railWant && y > 140.f && y < 526.f && x > 112.f
+                              : y > 100.f && y < (gridOn() || noPanel() ? 690.f : 490.f);
         m_touchScroll = m_scroll;
         m_dragging = false;
         m_gridDrag = 0.f;
@@ -10018,6 +12248,51 @@ bool CardsActivity::handleTouch() {
         }
         return true;
     }
+    if (m3()) { // Material 3: what was drawn where (drawRailM3, drawTopBarM3, drawPanelM3)
+        const std::vector<RailEntry> rail = railEntries(m_railWant);
+        for (const auto& [at, box] : m_railHit)
+            if (box.contains(x, y) && at >= 0 && at < static_cast<int>(rail.size())) {
+                m_zone = Zone::Top;
+                m_onRail = true;
+                m_railSel = at;
+                activateRail(rail[(size_t)at]);
+                return true;
+            }
+        if (m_railWant) { // opened out: a tap beside it closes it
+            setRail(false);
+            return true;
+        }
+        for (int i = 0; i < 4; ++i) {
+            if (!m_chipHit[i].contains(x, y)) continue;
+            m_zone = Zone::Top;
+            m_onRail = false;
+            m_topSel = kTopSort;
+            if (m_page == kGames) {
+                sortGames(kSortCycle[i]);
+                m_settings.save();
+                m_audio.play("toggle_on");
+            } else {
+                switchPage(1);
+            }
+            return true;
+        }
+        for (int i = 0; i < kTopCount; ++i)
+            if (m_topHit[i].contains(x, y)) {
+                m_zone = Zone::Top;
+                m_onRail = false;
+                m_topSel = i;
+                activateTop(i);
+                return true;
+            }
+        for (int i = 0; i < 5; ++i)
+            if (m_bottomHit[i].contains(x, y)) {
+                m_zone = Zone::Bottom;
+                m_bottomSel = i;
+                activateBottom(i);
+                return true;
+            }
+        return true;
+    }
     if (y < 95.f) { // the top bar
         int hit = -1;
         if (inCircle(kMenuX, kTopY, 40.f)) hit = kTopMenu;
@@ -10124,6 +12399,7 @@ void CardsActivity::onUpdate(float dt) {
     static const bool firstUpdate = (startStep("first update"), true);
     (void)firstUpdate;
     updateSpotify();
+    updateSwitube();
 #ifdef SWITCHU_MENU
     switchu::timebudget::poll(); // the clock, once the time service has a session to spare
     if (!m_startedOk && m_time > 3.f) {
@@ -10147,6 +12423,11 @@ void CardsActivity::onUpdate(float dt) {
     if (m_friendCodeJob.valid() && m_friendCodeJob.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
         m_friendCode = m_friendCodeJob.get();
 #endif
+    if (m_videoCopyJob.valid() && m_videoCopyJob.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        const std::string file = m_videoCopyJob.get();
+        if (file.empty()) say("That video couldn't be read from the console's memory.");
+        else if (m_galleryView && m_galleryAt == m_videoCopyAt && !m_video) playVideoFile(file); // (still looking at it)
+    }
     if (m_reportJob.valid() && m_reportJob.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         const long status = m_reportJob.get();
         say(status == 200   ? "Sent. Thank you! The HomeNX team sees it in #log-reports."
@@ -10332,7 +12613,7 @@ void CardsActivity::onUpdate(float dt) {
                 auto tex = std::make_unique<nxui::Texture>();
                 nxui::GpuDevice::EssentialScope essential;
                 if (tex->loadFromPixels(app().gpu(), app().renderer(), p.rgba.data(), p.w, p.h)) {
-                    m_thumbs[p.id] = {std::move(tex), m_time, p.kind};
+                    m_thumbs[p.id] = {std::move(tex), m_time, p.kind, seedOf(p.rgba.data(), p.w, p.h)};
                     pictureArrived();
                 }
             }
@@ -10349,6 +12630,12 @@ void CardsActivity::onUpdate(float dt) {
     perfMark("text caches");
     const std::uint64_t tArt = armGetSystemTick();
     takeArt();
+    // The chosen game's panel picture: asked again until it's here (scrolling fast cancels requests),
+    // and its title picture again when its plain icon came only because another search was running.
+    if (const Game* g = current()) {
+        Art& a = m_art[g->id];
+        if (!a.iconAsked && m_time >= a.retryAt && (!a.icon || (a.iconAgain && m_titleArt))) wantPanelIcon(*g);
+    }
     m_perfArtMs = ticksMs(armGetSystemTick() - tArt);
     // Heat: at 60 C the bar's temperature turns red, and it's said once (again
     // after it has cooled below 55).
@@ -10388,6 +12675,10 @@ void CardsActivity::onUpdate(float dt) {
     step(m_optLevelIn, cards::motion::kLevelChange);
     step(m_pickIn, cards::motion::kSheetOpen);
     step(m_musicIn, cards::motion::kSheetOpen);
+    if (m_musicOpen && (switubeOn() || spotifyOn() ? m_sp.playing : m_settings.music && !m_audio.paused())) {
+        m_musicSpin = std::fmod(m_musicSpin + dt * 1.1f, 6.2831853f); // (the record turns)
+        app().requestRedraw();
+    }
     step(m_quickListIn, cards::motion::kPopupOpen);
 #ifdef SWITCHU_MENU
     step(m_newsIn, cards::motion::kSheetOpen);
@@ -10653,9 +12944,24 @@ void CardsActivity::onUpdate(float dt) {
             // this boot after a pass that failed or hit its caps (it took up to 20 s).
             std::map<std::uint64_t, PlayTotal> totals;
             bool haveTotals = false, totalsAsked = failed->load();
+            // What HOME's daemon counted: for software the console's log leaves out (NRO forwarders).
+            const auto logged = loggedTitlePlay();
+            auto fromLog = [&logged](PlayStat& s) {
+                const auto t = logged.find(s.id);
+                if (t == logged.end()) return false;
+                s.seconds = t->second.seconds;
+                s.launches = t->second.launches;
+                s.last = t->second.last;
+                return true;
+            };
             for (const std::uint64_t id : ids) {
                 PlayStatistics st;
-                if (!playStatistics(id, who, st)) continue;
+                if (!playStatistics(id, who, st)) {
+                    PlayStat s;
+                    s.id = id;
+                    if (fromLog(s)) out.push_back(s);
+                    continue;
+                }
                 if (!st.perUser && !lastAsked) {
                     last = lastPlayTimes(ids);
                     lastAsked = true;
@@ -10676,6 +12982,7 @@ void CardsActivity::onUpdate(float dt) {
                     s.seconds = t != totals.end() ? t->second.seconds : 0;
                     s.launches = t != totals.end() ? t->second.launches : 0;
                 }
+                if (!s.seconds && !s.last) fromLog(s); // (nothing in the console's log)
                 out.push_back(s);
             }
             threadDone();
@@ -10735,9 +13042,24 @@ void CardsActivity::onUpdate(float dt) {
             m_settings.achSeenAt = got.newest;
             m_settings.save();
         }
-        if (got.said.size() == 1) notifyCard("Achievement unlocked", got.said[0], "trophy");
-        else if (got.said.size() > 1)
-            notifyCard(trf("{count} achievements unlocked", {std::to_string(got.said.size())}), "+ on a game shows them", "trophy");
+        // Each one its own medal card (drawTrophyToast; many at once: one card for them all); the bell keeps them.
+        if (got.unlocks.size() > 3) {
+            int tier = 0, points = 0;
+            for (const Achieved::Unlock& u : got.unlocks) {
+                tier = std::max(tier, u.tier);
+                points += u.points;
+            }
+            m_trophyToasts.push_back({trf("{count} achievements unlocked", {std::to_string(got.unlocks.size())}),
+                                      tr("+ > Achievements shows them"), tier, points});
+        } else {
+            for (const Achieved::Unlock& u : got.unlocks) m_trophyToasts.push_back({u.name, u.game, u.tier, u.points});
+        }
+        if (!got.unlocks.empty()) {
+            std::lock_guard<std::mutex> guard(m_mu);
+            for (const Achieved::Unlock& u : got.unlocks)
+                m_notifyOut.push_back({"achievement", tr("Achievement unlocked"), u.game.empty() ? u.name : u.name + " (" + u.game + ")"});
+            m_unread += static_cast<int>(got.unlocks.size());
+        }
     }
     // Pictures for every game, on their own, so scrolling never waits on the internet: only
     // after 45 s with nothing pressed, stopped by the next press (it carries on at the next
@@ -10974,6 +13296,8 @@ void CardsActivity::onUpdate(float dt) {
         m_introOpen = true;
         m_introPage = 0;
         m_introIn = m_settings.motion ? 0.f : 1.f;
+        m_introRows.clear();
+        enterIntroStep();
         m_audio.play("show_modal");
     }
     if (m_introOpen) {
@@ -11023,12 +13347,28 @@ void CardsActivity::onUpdate(float dt) {
         updateSpotifyQr();
         return;
     }
+    if (m_qrOpen) { // the companion app's code (over Settings)
+        updateCompanionQr();
+        return;
+    }
     if (m_sheetOpen) {
         updateSheet(dt);
         return;
     }
     if (m_quickOpen) {
         updateQuick();
+        return;
+    }
+    if (m_profileOpen) {
+        updateProfile();
+        return;
+    }
+    if (m_trophyOpen) {
+        updateTrophies();
+        return;
+    }
+    if (m_pageGridOpen) {
+        updatePageGrid();
         return;
     }
     if (m_powerOpen) {
@@ -11151,50 +13491,54 @@ void CardsActivity::onUpdate(float dt) {
         }
     }
 
-    if (move) {
-        if (m_zone == Zone::Cards) {
-            select(sel() + move);
-        } else if (m_zone == Zone::Top) {
-            int next = m_topSel;
-            do next += move;
-            while (next == kTopPlayers && !m_settings.players);
-            next = std::clamp(next, 0, kTopCount - 1);
-            if (next == kTopPlayers && !m_settings.players) next = m_topSel;
-            if (next != m_topSel) m_audio.play("navigation");
-            m_topSel = next;
-        } else {
+    if (m3()) { // (CardsNX: Material 3 / Soft / Snow, with the Cards layout)
+        navigateM3(move, leftDown || rightDown, upDown, downDown, aDown, bDown);
+    } else {
+        if (move) {
+            if (m_zone == Zone::Cards) {
+                select(sel() + move);
+            } else if (m_zone == Zone::Top) {
+                int next = m_topSel;
+                do next += move;
+                while (next == kTopPlayers && !m_settings.players);
+                next = std::clamp(next, 0, kTopCount - 1);
+                if (next == kTopPlayers && !m_settings.players) next = m_topSel;
+                if (next != m_topSel) m_audio.play("navigation");
+                m_topSel = next;
+            } else {
 #ifdef SWITCHU_MENU
-            const int last = m_settings.panelApp.empty() ? 2 : 3; // Settings > Home > Panel button: Nothing
+                const int last = m_settings.panelApp.empty() ? 2 : 3; // Settings > Home > Panel button: Nothing
 #else
-            const int last = 3;
+                const int last = 3;
 #endif
-            const int next = std::clamp(m_bottomSel + move, 0, last);
-            if (next != m_bottomSel) m_audio.play("navigation");
-            m_bottomSel = next;
+                const int next = std::clamp(m_bottomSel + move, 0, last);
+                if (next != m_bottomSel) m_audio.play("navigation");
+                m_bottomSel = next;
+            }
         }
-    }
-    if (gridUp && m_zone != Zone::Top) {
-        m_zone = m_zone == Zone::Bottom ? Zone::Cards : Zone::Top;
-        m_audio.play("navigation");
-    }
-    if (gridDown && m_zone != Zone::Bottom && !((gridOn() || noPanel()) && m_zone == Zone::Cards)) {
-        m_zone = m_zone == Zone::Top ? Zone::Cards : Zone::Bottom;
-        if ((gridOn() || noPanel()) && m_zone == Zone::Bottom) m_zone = Zone::Cards; // no panel in the grid or the wheel
-        m_audio.play("navigation");
-    }
-    if (aDown) {
-        if (m_zone == Zone::Cards && channelScreenOn()) {
-            openChannel();
-        } else if (m_zone == Zone::Cards) {
-            press(1, sel());
-            play();
-        } else if (m_zone == Zone::Top) {
-            activateTop(m_topSel);
-        } else {
-            activateBottom(m_bottomSel);
+        if (gridUp && m_zone != Zone::Top) {
+            m_zone = m_zone == Zone::Bottom ? Zone::Cards : Zone::Top;
+            m_audio.play("navigation");
         }
+        if (gridDown && m_zone != Zone::Bottom && !((gridOn() || noPanel()) && m_zone == Zone::Cards)) {
+            m_zone = m_zone == Zone::Top ? Zone::Cards : Zone::Bottom;
+            if ((gridOn() || noPanel()) && m_zone == Zone::Bottom) m_zone = Zone::Cards; // no panel in the grid or the wheel
+            m_audio.play("navigation");
+        }
+        if (aDown) {
+            if (m_zone == Zone::Cards && channelScreenOn()) {
+                openChannel();
+            } else if (m_zone == Zone::Cards) {
+                press(1, sel());
+                play();
+            } else if (m_zone == Zone::Top) {
+                activateTop(m_topSel);
+            } else {
+                activateBottom(m_bottomSel);
+            }
+        }
+        if (bDown && m_zone != Zone::Cards) m_zone = Zone::Cards;
     }
-    if (bDown && m_zone != Zone::Cards) m_zone = Zone::Cards;
     if (in.isDown(B::Plus)) openOptions();
     if (in.isDown(B::X)) askClose();
     // L / R: a full page (the grid's next page, or a screenful of cards).
@@ -11353,6 +13697,8 @@ void CardsActivity::draw(nxui::Renderer& r) {
     m_drawMarkName = "";
     gpuFrameBegin();
     nxui::setPhase("draw: start");
+    applyLayout(m3(), halo());
+    if (m3() || m_introOpen) updateM3(); // (the intro shows the styles in the game's colours)
     drawStep("draw: the background");
     drawBackground(r);
     drawStep("draw: the cards");
@@ -11417,6 +13763,7 @@ void CardsActivity::draw(nxui::Renderer& r) {
     drawGameCard(r, easeOut(m_intro * 2.2f) * ui);
     drawStep("draw: the panel");
     if (!m_settings.xmbView && !noPanel()) drawPanel(r, easeOut((m_intro - 0.25f) * 2.f) * ui * (1.f - easeOut(m_gridIn)));
+    if (m3()) drawRailM3(r, easeOut(m_intro * 2.2f) * ui);
     drawStep("draw: the messages");
     if (m_moving && !gridOn()) { // what Move does (the grid says it in its pill, as SwitchU)
         const std::string hint = "Move it with  < >      A  Done      B  Put it back";
@@ -11441,20 +13788,28 @@ void CardsActivity::draw(nxui::Renderer& r) {
     drawDots(r);
     if (!optUnder) drawOptions(r);
     drawPicker(r);
+    drawGalleryZoom(r);
     drawGalleryAsk(r);
     drawLog(r);
     drawMusic(r);
     drawPower(r);
+    drawTrophies(r);
+    drawPageGrid(r); // (CardsNX's grid view, the panel's grid button)
+    drawProfile(r);
     drawSpotifyQr(r);
+    drawCompanionQr(r);
 #ifdef SWITCHU_MENU
     drawNews(r);
 #endif
     drawMessage(r); // (over the menus: under Settings' sheet it could hardly be read)
     drawIntro(r);
+    m_keepGlass = true; // (the launch, the way back and the lock screen keep their own look)
     drawLaunch(r);
     drawReturn(r);
     drawLock(r);
+    m_keepGlass = false;
     drawNotificationCard(r);
+    drawTrophyToast(r);
     drawStep("after drawing"); // (ends the last step's time)
 }
 
@@ -11486,6 +13841,17 @@ void CardsActivity::drawGameCard(nxui::Renderer& r, float alpha) {
             }
             tone = kRed;
             break;
+    }
+    if (m3()) {
+        const float w = std::min(520.f, measured(m_fBody, label).x + 60.f);
+        const nxui::Rect chip{kM3Right - w, 98.f, w, 36.f};
+        r.drawRoundedRect(chip, m_m3.surfaceC.withAlpha(0.9f * alpha), 18.f);
+        if (m_gameCard.status == GameCardStatus::Ready && m_gameCardIcon)
+            r.drawTextureRounded(m_gameCardIcon.get(), {chip.x + 10.f, chip.y + 6.f, 24.f, 24.f}, 6.f, kWhite.withAlpha(alpha));
+        else icon(r, "gamecard", chip.x + 22.f, chip.y + 18.f, 22.f, (tone.a < 0.9f ? m_m3.onSurfaceVar : tone).withAlpha(alpha));
+        const float scale = std::min(1.f, (w - 56.f) / std::max(1.f, measured(m_fBody, label).x));
+        textMid(r, m_fBody, label, chip.x + 42.f, chip.y + 18.f, m_m3.onSurface.withAlpha(alpha), scale);
+        return;
     }
     const nxui::Rect strip{186.f, 88.f, 907.f, 28.f};
     frost(r, strip, 8.f, glassTint(alpha));
@@ -11522,6 +13888,12 @@ void CardsActivity::icon(nxui::Renderer& r, const char* name, float cx, float cy
 }
 
 void CardsActivity::frost(nxui::Renderer& r, const nxui::Rect& rect, float radius, const nxui::Color& tint) {
+    if (m3() && !m_keepGlass) { // Material 3 / Soft: their own surface instead of glass (as see-through as the glass was)
+        const float k = std::min(1.f, tint.a / 0.86f);
+        if (soft() && k > 0.9f) softSurface(r, rect, radius, m_m3.surfaceC, k);
+        else r.drawRoundedRect(rect, m_m3.surfaceC.withAlpha(k), radius);
+        return;
+    }
     if (m_frosted) r.drawOffscreenRounded(0, rect, radius, kWhite.withAlpha(std::min(1.f, tint.a * 3.f)));
     r.drawRoundedRect(rect, tint, radius);
 }
@@ -11596,6 +13968,12 @@ void CardsActivity::drawBackground(nxui::Renderer& r) {
                 drawCover(r, stand, screen, 0.f, kWhite.withAlpha(0.5f), 0.f, 0.f, zoom, panX, panY);
         }
     }
+    if (m3()) { // the art far back, under the scheme's dark surface (Background softness: how far)
+        const float fade = 1.f - (m_leaving && (style == kZoom || style == kFlip) ? easeOut(m_leaveT * 2.f) : 0.f);
+        r.drawRect(screen, m_m3.surface.withAlpha((soft() || snow() ? 0.94f : 0.55f + 0.3f * static_cast<float>(m_settings.haze) / 80.f) * fade));
+        r.drawGradientRect({0.f, 260.f, 1280.f, 460.f}, m_m3.surface.withAlpha(0.f), m_m3.surface.withAlpha(0.55f * fade));
+        return;
+    }
     // The haze over it (Settings > Background softness), and a little depth at the edges.
     const float haze = static_cast<float>(m_settings.haze) / 100.f
                      * (1.f - (m_leaving && (style == kZoom || style == kFlip) ? easeOut(m_leaveT * 2.f) : 0.f));
@@ -11605,6 +13983,7 @@ void CardsActivity::drawBackground(nxui::Renderer& r) {
 }
 
 void CardsActivity::drawTopBar(nxui::Renderer& r, float a) {
+    if (m3()) return drawTopBarM3(r, a);
     if (a <= 0.001f) return;
     const bool top = m_zone == Zone::Top && !m_moving;
     const float y = kTopY - 18.f * (1.f - a) - m_barLift; // (m_barLift: up off the screen for the details panel)
@@ -11647,7 +14026,8 @@ void CardsActivity::drawTopBar(nxui::Renderer& r, float a) {
     const float wTemp = showTemp ? 24.f + measured(m_fPill, temp).x + 6.f + 26.f : 0.f;
     const float width = 9.f + face + 14.f + wClock + gap + bolt + wBattery + (showTemp ? gap + wTemp : 0.f)
                       + (showFree ? gap + 26.f + wFree : 0.f) + (m_settings.players ? gap + wPlayers : 0.f) + 18.f;
-    const nxui::Rect pill{kPillRight - width, y - 26.f, width, 52.f};
+    // Keep the center fixed as optional items and measured text widths change.
+    const nxui::Rect pill{kPillCenterX - width * 0.5f, y - 26.f, width, 52.f};
     frost(r, pill, 26.f, glassTint(a));
     r.drawRoundedRectOutline(pill, kGlassEdge.withAlpha(kGlassEdge.a * a), 26.f, 1.5f);
     float x = pill.x + 9.f;
@@ -11711,7 +14091,7 @@ void CardsActivity::drawTopBar(nxui::Renderer& r, float a) {
         r.drawRoundedRectOutline({kBellX - 26.f, y - 26.f, 52.f, 52.f}, accent(ring * a), 26.f, 3.f);
     if (m_unread > 0) badge(kBellX + 6.f, y - 37.f, m_unread);
     glassCircle(r, kMusicX, y, kCircle, top && m_topSel == kTopMusic, "music", 34.f, a, pressedOf(kTopMusic));
-    if (m_settings.music) { // playing: a little level meter under the note
+    if (m_sp.playing || (homeMusic() && !m_audio.paused())) {
         for (int i = 0; i < 3; ++i) {
             const float hgt = 3.f + 5.f * (0.5f + 0.5f * std::sin(m_decoTime * (5.f + i * 1.7f) + i));
             r.drawRect({kMusicX - 8.f + i * 6.f, y + 25.f - hgt, 3.f, hgt}, kWhite.withAlpha(0.8f * a));
@@ -11719,6 +14099,12 @@ void CardsActivity::drawTopBar(nxui::Renderer& r, float a) {
     }
     glassCircle(r, kPowerX, y, kCircle, top && m_topSel == kTopPower, "power", 34.f, a, pressedOf(kTopPower));
     glassCircle(r, kGearX, y, kCircle, top && m_topSel == kTopGear, "gear", 36.f, a, pressedOf(kTopGear));
+}
+
+float CardsActivity::haloFade(int index) const {
+    if (!halo()) return 1.f;
+    const float d = std::abs(static_cast<float>(index) - m_scroll);
+    return d <= 1.f ? 1.f - 0.4f * d : d <= 2.f ? 0.6f - 0.28f * (d - 1.f) : std::max(0.f, 0.32f * (3.f - d));
 }
 
 // Moving: a card on its way to its new place is drawn part way (it glides);
@@ -11830,10 +14216,30 @@ bool CardsActivity::cardRectAt(int index, nxui::Rect& card, float& chosen) {
         }
     } else {
         const float x0 = kCardFirstX + rel * kCardPitch + slide;
-        if (x0 > 1290.f || x0 + kCardPitch < -10.f) return false;
+        float cx = x0 + kCardW * 0.5f; // the card's middle
+        if (halo()) {
+            if (std::abs(rel) > 2.95f) return false;
+        } else if (x0 > 1290.f || x0 + kCardPitch < -10.f) {
+            return false;
+        }
         chosen = clamp01(1.f - std::abs(rel));
         const float grow = easeOutBack(chosen);
         float w = kCardW + kCardGrowW * grow, h = kCardH + kCardGrowH * grow;
+        if (halo()) {
+            // Halo (Settings > Look > Layout): the chosen card in the middle of the screen, a little
+            // bigger; the others either side, smaller the further they are (haloFade fades them).
+            // Between whole places (scrolling) the size and the place blend, so it glides.
+            static const float kOffset[] = {0.f, 236.f, 415.f, 573.f, 731.f};
+            static const float kSize[] = {1.06f, 0.76f, 0.58f, 0.5f, 0.5f};
+            const float d = std::min(std::abs(rel), 3.f);
+            const int at = static_cast<int>(d);
+            const float f = d - static_cast<float>(at);
+            const float offset = kOffset[at] + (kOffset[at + 1] - kOffset[at]) * f;
+            const float size = (kSize[at] + (kSize[at + 1] - kSize[at]) * f) * (1.f + 0.03f * (grow - chosen)); // (the little pop)
+            cx = 640.f + (rel < 0.f ? -offset : offset) + slide;
+            w = kCardW * size;
+            h = kCardH * size;
+        }
         // Opening: the cards rise in one after another.
         const float k = std::max(0.f, rel + 1.f);
         const float rise = 1.f - easeOut((m_intro - 0.1f - 0.07f * k) / 0.5f);
@@ -11843,7 +14249,15 @@ bool CardsActivity::cardRectAt(int index, nxui::Rect& card, float& chosen) {
             h *= 1.05f;
             lift += 22.f + 3.f * std::sin(m_decoTime * 6.f);
         }
-        card = {x0 + kCardW * 0.5f - w * 0.5f, kCardMidY - h * 0.5f - lift + 60.f * rise, w, h};
+        card = {cx - w * 0.5f, kCardMidY - h * 0.5f - lift + 60.f * rise, w, h};
+    }
+    if (m3() && !halo()) { // (Material 3: the row runs between the rail and the right edge)
+        if (card.x < kM3Left) {
+            card.width -= kM3Left - card.x;
+            card.x = kM3Left;
+        }
+        if (card.x + card.width > kM3CardsRight) card.width = kM3CardsRight - card.x;
+        if (card.width < 24.f) return false;
     }
     if (m_leaving) {
         const int style = launchStyle();
@@ -14211,10 +16625,10 @@ void CardsActivity::drawGrid(nxui::Renderer& r) {
         PlFontData font{};
         if (R_SUCCEEDED(plGetSharedFontByType(&font, PlSharedFontType_Standard)))
             m_fGridPill.loadFromMemory(gpu, ren, font.address, font.size, 24);
-        m_fGridGlyph.load(gpu, ren, "sdmc:/switch/SwitchU/fonts/switch_icons.ttf", 24);
+        m_fGridGlyph.load(gpu, ren, "sdmc:/switch/CardsNX/fonts/switch_icons.ttf", 24);
         for (int side = 0; side < 2; ++side) {
             auto tex = std::make_unique<nxui::Texture>();
-            const std::string file = std::string("sdmc:/switch/SwitchU/icons/") + (side ? "page_arrow_right.png" : "page_arrow_left.png");
+            const std::string file = std::string("sdmc:/switch/CardsNX/icons/") + (side ? "page_arrow_right.png" : "page_arrow_left.png");
             if (tex->loadFromFile(gpu, ren, file)) (side ? m_gridArrowR : m_gridArrowL) = std::move(tex);
         }
     }
@@ -14498,7 +16912,7 @@ void CardsActivity::drawCards(nxui::Renderer& r) {
     const bool cardsFocused = m_zone == Zone::Cards;
     const float pageAlpha = easeOut(m_pageIn);
     const float making = othersAlpha() * rowIn; // launching: the others fade (and the grid coming: all of them)
-    if (m_page >= kPageCount) { // a page of your own: its name over the cards
+    if (m_page >= kPageCount && !m3()) { // a page of your own: its name over the cards (Material 3: the title)
         const std::string name = fit(m_fBody, pageName(m_page), 640.f);
         const float nx = wheelOn() ? wheelAt(0.f).x + 4.f : kCardFirstX + 4.f;
         textMid(r, m_fBody, name, nx, 100.f, kMuted.withAlpha(0.95f * pageAlpha * making), 0.9f);
@@ -14519,7 +16933,7 @@ void CardsActivity::drawCards(nxui::Renderer& r) {
         if (glassCard(g)) continue; // glass: drawn over the blur (drawCardExtras)
         const float k = std::max(0.f, static_cast<float>(i) - m_scroll + 1.f);
         const float term = (m_intro - 0.1f - 0.07f * k) / 0.5f;
-        const float alpha = pageAlpha * easeOut(term) * making;
+        const float alpha = pageAlpha * easeOut(term) * making * haloFade(i);
         if (alpha <= 0.01f) continue;
         // The opening's compromise: a card that is still rising draws without
         // its text. Fitting and rasterizing a fresh name cost milliseconds on
@@ -14533,6 +16947,7 @@ void CardsActivity::drawCards(nxui::Renderer& r) {
         const float shadow = 0.18f + 0.18f * t + (m_moving && i == sel() ? 0.2f : 0.f);
         r.drawRoundedRect({card.x - 3.f, card.y + 6.f + 6.f * t, card.width + 6.f, card.height + 6.f},
                           nxui::Color(0.f, 0.f, 0.f, shadow * alpha), kCardRadius + 3.f);
+        if (soft()) softSurface(r, card, kCardRadius, m_m3.surface, alpha); // (Soft: raised off the surface)
         auto it = m_art.find(g.id);
         const bool haveCard = it != m_art.end() && it->second.card && it->second.card->valid();
         const nxui::Texture* tex = haveCard ? it->second.card.get() : nullptr;
@@ -14562,11 +16977,11 @@ void CardsActivity::drawCards(nxui::Renderer& r) {
             const bool box = it->second.kind == ArtKind::Box;
             drawCover(r, tex, card, kCardRadius, kWhite.withAlpha(alpha * artIn), box ? 0.125f : 0.f, 0.f);
         }
-        if (i < sel() && !m_moving) // the ones already passed sit back a little
+        if (i < sel() && !m_moving && !halo()) // the ones already passed sit back a little
             r.drawRoundedRect(card, nxui::Color(0.f, 0.f, 0.f, 0.30f * (1.f - t) * alpha), kCardRadius);
         if (t > 0.01f) {
             const float ring = cardsFocused ? 0.85f + 0.15f * std::sin(m_decoTime * 4.f) : 0.55f;
-            r.drawRoundedRectOutline(card, accent(ring * t * alpha), kCardRadius, 3.5f);
+            cardRing(r, card, accent(ring * t * alpha), m3());
         }
     }
 }
@@ -14689,7 +17104,7 @@ void CardsActivity::drawCardExtras(nxui::Renderer& r) {
         if (!cardRect(i, card, t)) continue;
         const float k = std::max(0.f, static_cast<float>(i) - m_scroll + 1.f);
         const float term = (m_intro - 0.1f - 0.07f * k) / 0.5f;
-        const float alpha = easeOut(m_pageIn) * easeOut(term) * making;
+        const float alpha = easeOut(m_pageIn) * easeOut(term) * making * haloFade(i);
         if (alpha <= 0.01f) continue;
         const bool landed = m_intro >= 1.f || term >= 1.f; // the name waits for the landing (see drawCards)
 
@@ -14702,10 +17117,11 @@ void CardsActivity::drawCardExtras(nxui::Renderer& r) {
             if (pressed > 0.f) card = scaled(card, 1.f - 0.05f * pressed);
             r.drawRoundedRect({card.x - 3.f, card.y + 6.f + 6.f * t, card.width + 6.f, card.height + 6.f},
                               nxui::Color(0.f, 0.f, 0.f, (0.10f + 0.10f * t) * alpha), kCardRadius + 3.f);
-            frost(r, card, kCardRadius, glassTint((1.f + 0.25f * t) * alpha));
+            if (m3()) softSurface(r, card, kCardRadius, m_m3.surfaceC, 0.92f * alpha); // tonal (Soft: raised)
+            else frost(r, card, kCardRadius, glassTint((1.f + 0.25f * t) * alpha));
             // A sheen of glass at the top, in the card's own rounded shape (a plain gradient's
             // square corners stuck out past the card's): its shape in bands, fainter going down.
-            for (int band = 1; band <= 4; ++band) {
+            for (int band = 1; band <= (m3() ? 0 : 4); ++band) {
                 r.pushClipRect({card.x, card.y, card.width, 18.f * static_cast<float>(band)});
                 r.drawRoundedRect(card, nxui::Color(1.f, 1.f, 1.f, 0.018f * alpha), kCardRadius);
                 r.popClipRect();
@@ -14717,8 +17133,9 @@ void CardsActivity::drawCardExtras(nxui::Renderer& r) {
             // The icon inside the card's border, with room around it. Nintendo's
             // (HomeNX's own pictures) as they're drawn; an app's square icon rounded.
             const bool nintendo = !g.action.empty();
-            const float side = (nintendo ? 160.f : 150.f) + 8.f * t;
-            const nxui::Rect iconRect{card.x + (card.width - side) * 0.5f, card.y + (nintendo ? 36.f : 40.f) - 4.f * t,
+            const float sc = std::min(1.f, card.height / kCardH); // (Halo's smaller cards: all of it smaller)
+            const float side = ((nintendo ? 160.f : 150.f) + 8.f * t) * sc;
+            const nxui::Rect iconRect{card.x + (card.width - side) * 0.5f, card.y + ((nintendo ? 36.f : 40.f) - 4.f * t) * sc,
                                       side, side};
             if (tex) {
                 const float a = alpha * artIn;
@@ -14735,18 +17152,18 @@ void CardsActivity::drawCardExtras(nxui::Renderer& r) {
                 r.drawRoundedRect(iconRect, nxui::Color(1.f, 1.f, 1.f, 0.08f * alpha), 34.f);
             }
             if (landed) {
-                const float ns = fitScale(m_fLabel, g.name, card.width - 24.f);
+                const float ns = fitScale(m_fLabel, g.name, (card.width - 24.f) / sc) * sc;
                 const std::string name = fit(m_fLabel, g.name, card.width - 24.f, ns);
-                r.drawText(name, {card.x + (card.width - measured(m_fLabel, name).x * ns) * 0.5f, iconRect.y + side + 26.f},
+                r.drawText(name, {card.x + (card.width - measured(m_fLabel, name).x * ns) * 0.5f, iconRect.y + side + 26.f * sc},
                            &m_fLabel, kWhite.withAlpha(alpha), ns);
                 const std::string about = !g.action.empty() ? g.author
                                         : g.path.empty() ? lastPlayed(g.lastPlayed) // installed: a forwarder, a game without a cover
                                         : !g.author.empty() ? g.author : tr("Homebrew");
-                const std::string by = fit(m_fBody, about, card.width - 28.f);
-                r.drawText(by, {card.x + (card.width - measured(m_fBody, by).x) * 0.5f, iconRect.y + side + 58.f}, &m_fBody,
-                           kMuted.withAlpha(alpha));
+                const std::string by = fit(m_fBody, about, card.width - 28.f, sc);
+                r.drawText(by, {card.x + (card.width - measured(m_fBody, by).x * sc) * 0.5f, iconRect.y + side + 58.f * sc}, &m_fBody,
+                           kMuted.withAlpha(alpha), sc);
             }
-            r.drawRoundedRectOutline(card, nxui::Color(1.f, 1.f, 1.f, 0.20f * alpha), kCardRadius, 1.5f);
+            if (!m3()) r.drawRoundedRectOutline(card, nxui::Color(1.f, 1.f, 1.f, 0.20f * alpha), kCardRadius, 1.5f);
             if (nroUpdate(g)) { // a newer version: a green "Update" tag in the corner
                 const bool busy = g.path == m_nroUpdating;
                 const std::string tag = busy ? std::to_string(static_cast<int>(m_nroProgress.load() * 100.f)) + "%" : "Update";
@@ -14755,10 +17172,10 @@ void CardsActivity::drawCardExtras(nxui::Renderer& r) {
                 r.drawRoundedRect(pill, kGreen.withAlpha(alpha), 13.f);
                 textMid(r, m_fBadge, tag, pill.x + 11.f, pill.y + 13.f, kWhite.withAlpha(alpha));
             }
-            if (i < sel() && !m_moving) r.drawRoundedRect(card, nxui::Color(0.f, 0.f, 0.f, 0.22f * (1.f - t) * alpha), kCardRadius);
+            if (i < sel() && !m_moving && !halo()) r.drawRoundedRect(card, nxui::Color(0.f, 0.f, 0.f, 0.22f * (1.f - t) * alpha), kCardRadius);
             if (t > 0.01f) {
                 const float ring = m_zone == Zone::Cards ? 0.85f + 0.15f * std::sin(m_decoTime * 4.f) : 0.55f;
-                r.drawRoundedRectOutline(card, accent(ring * t * alpha), kCardRadius, 3.5f);
+                cardRing(r, card, accent(ring * t * alpha), m3());
             }
         }
 
@@ -14813,13 +17230,19 @@ void CardsActivity::drawCardExtras(nxui::Renderer& r) {
         if (p == m_players.end() || p->second <= 0) continue;
         const std::string n = std::to_string(p->second);
         const nxui::Rect badge{card.x + 14.f, card.y + 14.f, 34.f + measured(m_fCount, n).x + 14.f, 34.f};
-        frost(r, badge, 17.f, nxui::Color(0.05f, 0.07f, 0.09f, 0.42f * alpha));
-        r.drawRoundedRectOutline(badge, nxui::Color(1.f, 1.f, 1.f, 0.16f * alpha), 17.f, 1.5f);
+        const nxui::Color dot = m3() ? nxui::Color(0.12f, 0.55f, 0.16f, 1.f) : kGreen;
+        if (m3()) {
+            r.drawRoundedRect(badge, nxui::Color(0.77f, 0.96f, 0.69f, 0.95f * alpha), 17.f);
+        } else {
+            frost(r, badge, 17.f, nxui::Color(0.05f, 0.07f, 0.09f, 0.42f * alpha));
+            r.drawRoundedRectOutline(badge, nxui::Color(1.f, 1.f, 1.f, 0.16f * alpha), 17.f, 1.5f);
+        }
         const float breathe = m_settings.motion ? 0.5f + 0.5f * std::sin(m_decoTime * 3.f) : 0.5f;
-        r.drawCircle({badge.x + 18.f, badge.y + 17.f}, 8.f + 4.f * breathe, kGreen.withAlpha(0.25f * (1.f - breathe) * alpha), 24);
-        r.drawCircle({badge.x + 18.f, badge.y + 17.f}, 8.f, kGreen.withAlpha(alpha), 24);
-        textMid(r, m_fCount, n, badge.x + 33.f, badge.y + 17.f, kWhite.withAlpha(alpha));
-        if (i < sel() && !m_moving) r.drawRoundedRect(badge, nxui::Color(0.f, 0.f, 0.f, 0.30f * (1.f - t) * alpha), 17.f);
+        r.drawCircle({badge.x + 18.f, badge.y + 17.f}, 8.f + 4.f * breathe, dot.withAlpha(0.25f * (1.f - breathe) * alpha), 24);
+        r.drawCircle({badge.x + 18.f, badge.y + 17.f}, 8.f, dot.withAlpha(alpha), 24);
+        textMid(r, m_fCount, n, badge.x + 33.f, badge.y + 17.f,
+                (m3() ? nxui::Color(0.04f, 0.23f, 0.f, 1.f) : kWhite).withAlpha(alpha));
+        if (i < sel() && !m_moving && !halo()) r.drawRoundedRect(badge, nxui::Color(0.f, 0.f, 0.f, 0.30f * (1.f - t) * alpha), 17.f);
     }
 }
 
@@ -14911,7 +17334,9 @@ void CardsActivity::drawLaunch(nxui::Renderer& r) {
         const float show = smoothstep(0.3f, 0.55f, t);
         if (const nxui::Texture* ic = iconOf()) {
             const float side = 140.f * (0.92f + 0.08f * easeOut((t - 0.3f) / 0.4f));
-            drawIcon(ic, {640.f - side * 0.5f, 300.f - side * 0.5f, side, side}, show);
+            const float scale = side / std::max({1, ic->width(), ic->height()});
+            const float w = ic->width() * scale, h = ic->height() * scale;
+            drawIcon(ic, {640.f - w * 0.5f, 300.f - h * 0.5f, w, h}, show);
         }
         const float ts = fitScale(m_fTitle, g->name, 1000.f);
         const std::string name = fit(m_fTitle, g->name, 1000.f, ts);
@@ -14980,6 +17405,7 @@ const nxui::Texture* CardsActivity::gameIconTexture() {
 }
 
 void CardsActivity::drawPanel(nxui::Renderer& r, float a) {
+    if (m3()) return drawPanelM3(r, a);
     if (a <= 0.001f) return;
     const nxui::Rect panel{kPanel.x, kPanel.y + 40.f * (1.f - a), kPanel.width, kPanel.height};
     frost(r, panel, kPanelRadius, glassTint(1.12f * a));
@@ -15059,7 +17485,7 @@ void CardsActivity::drawPanel(nxui::Renderer& r, float a) {
     glassCircle(r, panel.x + 22.f + 262.f + 8.f + 38.5f, by + 38.5f, 77.f, bottom && m_bottomSel == 1, "dots", 32.f, a,
                 pressedOf(1));
     const float right = panel.x + panel.width - 22.f;
-    glassCircle(r, right - 77.f - 8.f - 38.5f, by + 38.5f, 77.f, bottom && m_bottomSel == 2, "copy", 32.f, a, pressedOf(2));
+    glassCircle(r, right - 77.f - 8.f - 38.5f, by + 38.5f, 77.f, bottom && m_bottomSel == 2, "grid", 32.f, a, pressedOf(2));
 #ifdef SWITCHU_MENU
     if (m_settings.panelApp == "news") {
         glassCircle(r, right - 38.5f, by + 38.5f, 77.f, bottom && m_bottomSel == 3, "news", 32.f, a, pressedOf(3));
@@ -15089,6 +17515,842 @@ void CardsActivity::drawPanel(nxui::Renderer& r, float a) {
     }
 }
 
+// ---------------------------------------------------------------- Material 3 (Settings > Look > Style)
+
+namespace {
+// Focus rings that follow the shape they're around: `gap` out from its edge, `t` thick (an
+// outline strokes inward from the rectangle it's given).
+void ringRect(nxui::Renderer& r, const nxui::Rect& b, float radius, const nxui::Color& c, float gap = 0.f, float t = 3.f) {
+    const float o = gap + t;
+    r.drawRoundedRectOutline({b.x - o, b.y - o, b.width + 2.f * o, b.height + 2.f * o}, c, radius + o, t);
+}
+// ...around a connected group's button: round at the group's end(s), less round inside.
+void ringSegment(nxui::Renderer& r, const nxui::Rect& b, bool first, bool last, float inner, const nxui::Color& c,
+                 float gap = 0.f, float t = 3.f) {
+    const float outer = b.height * 0.5f;
+    if (first == last) {
+        ringRect(r, b, first ? outer : inner, c, gap, t);
+        return;
+    }
+    const float o = gap + t, half = std::round(b.x + b.width * 0.5f) - b.x;
+    const nxui::Rect ring{b.x - o, b.y - o, b.width + 2.f * o, b.height + 2.f * o};
+    r.pushClipRect({ring.x, ring.y, half + o, ring.height});
+    r.drawRoundedRectOutline(ring, c, (first ? outer : inner) + o, t);
+    r.popClipRect();
+    r.pushClipRect({b.x + half, ring.y, b.width - half + o, ring.height});
+    r.drawRoundedRectOutline(ring, c, (last ? outer : inner) + o, t);
+    r.popClipRect();
+}
+// ...around one of the bumpy shapes (drawBumpy), bump for bump.
+void ringBumpy(nxui::Renderer& r, float cx, float cy, float radius, int lobes, float depth, float turn, const nxui::Color& c,
+               float gap = 0.f, float t = 3.f) {
+    constexpr int kSteps = 96;
+    nxui::Vec2 lastIn{}, lastOut{};
+    for (int i = 0; i <= kSteps; ++i) {
+        const float k = 6.28318f * static_cast<float>(i) / kSteps;
+        const float rr = radius * (1.f - depth + depth * std::cos(static_cast<float>(lobes) * (k - turn)));
+        const nxui::Vec2 in{cx + (rr + gap) * std::sin(k), cy - (rr + gap) * std::cos(k)};
+        const nxui::Vec2 out{cx + (rr + gap + t) * std::sin(k), cy - (rr + gap + t) * std::cos(k)};
+        if (i) {
+            r.drawTriangle(lastIn, lastOut, out, c);
+            r.drawTriangle(lastIn, out, in, c);
+        }
+        lastIn = in;
+        lastOut = out;
+    }
+}
+nxui::Color mixed(const nxui::Color& x, const nxui::Color& y, float t) {
+    return nxui::Color(x.r + (y.r - x.r) * t, x.g + (y.g - x.g) * t, x.b + (y.b - x.b) * t, x.a + (y.a - x.a) * t);
+}
+const nxui::Color kM3Error(1.f, 0.71f, 0.67f, 1.f), kM3OnError(0.41f, 0.f, 0.02f, 1.f); // Material 3's error colours
+} // namespace
+
+// Its colours, each frame: a dark scheme from one seed, the chosen game's colour (from its cover
+// or icon; the highlight colour when it's grey or not here yet), eased so a new game's blend in.
+void CardsActivity::updateM3() {
+    if (!m_headFont) {
+        m_headFont = true;
+        m_fHead.load(app().gpu(), app().renderer(), std::string(kAssets) + "fonts/Inter-700.ttf", 40);
+    }
+    nxui::Color target = kAccents[std::clamp(m_settings.accent, 0, kAccentCount - 1)].color;
+    if (const Game* g = current()) {
+        auto art = m_art.find(g->id);
+        auto th = m_thumbs.find(g->id);
+        if (art != m_art.end() && art->second.seed.a > 0.f) target = art->second.seed;
+        else if (th != m_thumbs.end() && th->second.seed.a > 0.f) target = th->second.seed;
+    }
+    m_m3Dt = std::clamp(m_time - m_m3Time, 0.f, 0.1f);
+    m_m3Time = m_time;
+    const float k = m_m3Seed.a <= 0.f || !m_settings.motion ? 1.f : 1.f - std::exp(-m_m3Dt * 5.f);
+    m_m3Seed = nxui::Color(m_m3Seed.r + (target.r - m_m3Seed.r) * k, m_m3Seed.g + (target.g - m_m3Seed.g) * k,
+                           m_m3Seed.b + (target.b - m_m3Seed.b) * k, 1.f);
+    // The rail opening out (or back).
+    const float want = m_railWant ? 1.f : 0.f;
+    m_railOpen += (want - m_railOpen) * (m_settings.motion ? 1.f - std::exp(-m_m3Dt * 12.f) : 1.f);
+    if (std::abs(want - m_railOpen) < 0.002f) m_railOpen = want;
+    float h, s, l;
+    toHsl(m_m3Seed, h, s, l);
+    // The game's colour, clearly: a pale cover's hue is made strong enough to read as its own.
+    const float p = s < 0.08f ? s : std::clamp(s * 1.25f, 0.45f, 0.9f), n = std::min(1.f, s / 0.6f);
+    M3Colors& c = m_m3;
+    c.primary = hsl(h, p, 0.84f);
+    c.onPrimary = hsl(h, p, 0.17f);
+    c.primaryC = hsl(h, p * 0.8f, 0.52f);
+    c.onPrimaryC = hsl(h, p * 0.4f, 0.98f);
+    c.secondaryC = hsl(h, 0.26f * n, 0.31f);
+    c.onSecondaryC = hsl(h, 0.8f * n, 0.92f);
+    c.tertiaryC = hsl(h + 0.28f, 0.42f * n, 0.39f);
+    c.onTertiaryC = hsl(h + 0.28f, 0.9f * n, 0.92f);
+    c.surface = hsl(h, 0.21f * n, 0.075f);
+    c.surfaceC = hsl(h, 0.19f * n, 0.135f);
+    c.surfaceHigh = hsl(h, 0.16f * n, 0.18f);
+    c.onSurface = hsl(h, 0.26f * n, 0.92f);
+    c.onSurfaceVar = hsl(h, 0.17f * n, 0.80f);
+    c.outline = hsl(h, 0.09f * n, 0.59f);
+    c.shadowDark = hsl(h, 0.12f * n, 0.09f);
+    c.shadowLight = hsl(h, 0.08f * n, 0.25f);
+    if (soft()) { // Soft (dark): one surface for everything, raised or pressed in; the game's colour for what's on
+        const nxui::Color face = hsl(h, 0.10f * n, 0.165f);
+        c.surface = c.surfaceC = c.surfaceHigh = c.secondaryC = c.tertiaryC = face;
+        c.onSecondaryC = c.onSurfaceVar;
+        c.primary = hsl(h, p, 0.70f);
+        c.onPrimary = hsl(h, p, 0.12f);
+        c.primaryC = hsl(h, p, 0.55f);
+        c.onPrimaryC = nxui::Color(1.f, 1.f, 1.f, 1.f);
+        c.shadowDark = hsl(h, 0.14f * n, 0.085f);
+        c.shadowLight = hsl(h, 0.08f * n, 0.245f);
+    }
+    if (snow()) { // Snow: no game colour, no accent; near-black, soft greys, white for what's on
+        const nxui::Color white(0.961f, 0.961f, 0.969f, 1.f), ink(0.067f, 0.067f, 0.067f, 1.f);
+        c.primary = c.primaryC = c.tertiaryC = white;
+        c.onPrimary = c.onPrimaryC = c.onTertiaryC = ink;
+        c.surface = nxui::Color(0.055f, 0.055f, 0.063f, 1.f);       // #0e0e10
+        c.surfaceC = nxui::Color(0.106f, 0.106f, 0.118f, 1.f);      // #1b1b1e
+        c.surfaceHigh = nxui::Color(0.122f, 0.122f, 0.133f, 1.f);   // #1f1f22
+        c.secondaryC = nxui::Color(0.165f, 0.165f, 0.180f, 1.f);    // #2a2a2e
+        c.onSecondaryC = c.onSurface = white;
+        c.onSurfaceVar = nxui::Color(0.557f, 0.557f, 0.576f, 1.f);  // #8e8e93
+        c.outline = nxui::Color(0.227f, 0.227f, 0.243f, 1.f);
+        c.shadowDark = nxui::Color(0.f, 0.f, 0.f, 1.f);
+        c.shadowLight = c.secondaryC;
+    }
+}
+
+// Soft's surfaces: lifted by a dark shadow below-right and a light one above-left (a few wider,
+// fainter layers each, for softness), or pressed in: dark along the top-left inside edge, light
+// along the bottom-right. Material 3: a plain shape.
+void CardsActivity::softSurface(nxui::Renderer& r, const nxui::Rect& b, float radius, const nxui::Color& face, float a,
+                                bool pressed) {
+    if (!soft()) {
+        r.drawRoundedRect(b, face.withAlpha(a), radius);
+        return;
+    }
+    const M3Colors& c = m_m3;
+    if (pressed) {
+        r.drawRoundedRect(b, c.shadowLight.withAlpha(a), radius);
+        r.drawRoundedRect({b.x, b.y, b.width - 2.f, b.height - 2.f}, c.shadowDark.withAlpha(a), radius);
+        r.drawRoundedRect({b.x + 4.f, b.y + 4.f, b.width - 5.f, b.height - 5.f}, mixed(face, c.shadowDark, 0.25f).withAlpha(a),
+                          std::max(0.f, radius - 2.f));
+        return;
+    }
+    for (int k = 4; k >= 1; --k) {
+        const float s = 2.5f * static_cast<float>(k), o = 4.f + static_cast<float>(k);
+        r.drawRoundedRect({b.x + o - s, b.y + o - s, b.width + 2.f * s, b.height + 2.f * s}, c.shadowDark.withAlpha(0.2f * a),
+                          radius + s);
+        r.drawRoundedRect({b.x - o - s, b.y - o - s, b.width + 2.f * s, b.height + 2.f * s}, c.shadowLight.withAlpha(0.12f * a),
+                          radius + s);
+    }
+    r.drawRoundedRect(b, face.withAlpha(a), radius);
+}
+
+// The panel's buttons, left to right, as activateBottom numbers them: Play, (Material 3: the
+// Album), +, the page button, and the panel button (Settings > Home > Panel button).
+std::vector<int> CardsActivity::bottomSlots() const {
+    std::vector<int> slots{0};
+    if (m3()) slots.push_back(4);
+    slots.push_back(1);
+    slots.push_back(2);
+#ifdef SWITCHU_MENU
+    if (!m_settings.panelApp.empty()) slots.push_back(3); // (Nothing: no button)
+#else
+    slots.push_back(3);
+#endif
+    return slots;
+}
+
+// The rail, top to bottom: the three bars, Discord, your pages (not the hidden ones), music, power,
+// Settings. Opened out it also has the rest of the old menu: News, Users, Pages, Quick, Updates.
+std::vector<CardsActivity::RailEntry> CardsActivity::railEntries(bool expanded) const {
+    std::vector<RailEntry> list{{kRailTop, kTopMenu}, {kRailTop, kTopDiscord}};
+    for (int p = 0; p < pageCount(); ++p)
+        if (!pageHidden(m_settings.pageOrder[(size_t)p])) list.push_back({kRailPage, m_settings.pageOrder[(size_t)p]});
+    if (expanded) {
+#ifdef SWITCHU_MENU
+        list.push_back({kRailExtra, kXNews});
+#endif
+        for (int x : {kXSearch, kXAchievements, kXUsers, kXPages, kXQuick, kXUpdates}) list.push_back({kRailExtra, x});
+    }
+    list.push_back({kRailTop, kTopMusic});
+    list.push_back({kRailTop, kTopPower});
+    list.push_back({kRailTop, kTopGear});
+#ifndef SWITCHU_MENU
+    if (expanded) list.push_back({kRailExtra, kXClose});
+#endif
+    return list;
+}
+
+// Opens the rail out (or back); what was chosen on it stays chosen.
+void CardsActivity::setRail(bool open) {
+    if (open == m_railWant) return;
+    const std::vector<RailEntry> from = railEntries(m_railWant), to = railEntries(open);
+    const RailEntry at = m_railSel >= 0 && m_railSel < static_cast<int>(from.size()) ? from[(size_t)m_railSel]
+                                                                                      : RailEntry{kRailTop, kTopMenu};
+    m_railWant = open;
+    m_railSel = 0;
+    for (size_t i = 0; i < to.size(); ++i)
+        if (to[i].kind == at.kind && to[i].value == at.value) m_railSel = static_cast<int>(i);
+    if (open) {
+        m_zone = Zone::Top;
+        m_onRail = true;
+    }
+    if (!m_settings.motion) m_railOpen = open ? 1.f : 0.f;
+    m_audio.play(open ? "show_modal" : "hide_modal");
+}
+
+// Onto the rail, at the page you're on.
+void CardsActivity::toRail() {
+    const std::vector<RailEntry> list = railEntries(m_railWant);
+    m_railSel = 0;
+    for (size_t i = 0; i < list.size(); ++i)
+        if (list[i].kind == kRailPage && list[i].value == m_page) m_railSel = static_cast<int>(i);
+    m_zone = Zone::Top;
+    m_onRail = true;
+    m_audio.play("navigation");
+}
+
+void CardsActivity::activateRail(RailEntry e) {
+    if (e.kind == kRailTop && e.value == kTopMenu) { // the three bars: the rail opens out (and back)
+        setRail(!m_railWant);
+        return;
+    }
+    setRail(false);
+    if (e.kind == kRailTop) {
+        activateTop(e.value);
+    } else if (e.kind == kRailPage) {
+        goToPage(e.value, 0);
+        toRail(); // (still on the rail: up and down go on through the pages)
+    } else {
+        m_audio.play("activation");
+        switch (e.value) {
+#ifdef SWITCHU_MENU
+            case kXNews: openNews(); break;
+#endif
+            case kXUsers: openUsers(); break;
+            case kXPages: openPagePicker(); break;
+            case kXQuick: openQuick(); break;
+            case kXUpdates: openHomebrewUpdates(); break;
+            case kXAchievements: openTrophies(); break;
+            case kXSearch: openSearch(); break;
+#ifndef SWITCHU_MENU
+            case kXClose:
+                m_settings.save();
+                app().requestExit();
+                break;
+#endif
+            default: break;
+        }
+    }
+}
+
+// The d-pad, Material 3's way. The rail: up and down; right (or B) to the cards. The header (the
+// chips, you, Nextendo, the bell): left and right; down to the cards. The cards: up to the header,
+// down to the panel, left from the first card onto the rail. The panel: left from Play onto the rail.
+void CardsActivity::navigateM3(int move, bool fresh, bool up, bool down, bool a, bool b) {
+    auto nav = [this]() { m_audio.play("navigation"); };
+    if (m_railWant && !(m_zone == Zone::Top && m_onRail)) { // opened out: it keeps the focus
+        m_zone = Zone::Top;
+        m_onRail = true;
+    }
+    if (m_zone == Zone::Top && m_onRail) {
+        const std::vector<RailEntry> list = railEntries(m_railWant);
+        const int n = static_cast<int>(list.size());
+        m_railSel = std::clamp(m_railSel, 0, n - 1);
+        if (up && m_railSel > 0) {
+            --m_railSel;
+            nav();
+        }
+        if (down && m_railSel < n - 1) {
+            ++m_railSel;
+            nav();
+        }
+        if (b || (move > 0 && fresh)) {
+            if (m_railWant) {
+                setRail(false);
+            } else {
+                m_zone = Zone::Cards;
+                nav();
+            }
+        } else if (a) {
+            activateRail(list[(size_t)m_railSel]);
+        }
+        return;
+    }
+    if (m_zone == Zone::Top) {
+        std::vector<int> items{kTopSort, kTopUser};
+        if (m_settings.players) items.push_back(kTopPlayers);
+        items.push_back(kTopBell);
+        int at = static_cast<int>(std::find(items.begin(), items.end(), m_topSel) - items.begin());
+        if (at >= static_cast<int>(items.size())) at = 0;
+        m_topSel = items[(size_t)at];
+        if (move < 0 && at == 0) {
+            if (fresh) toRail();
+            return;
+        }
+        if (move) {
+            const int next = std::clamp(at + move, 0, static_cast<int>(items.size()) - 1);
+            if (next != at) nav();
+            m_topSel = items[(size_t)next];
+        }
+        if (down || b) {
+            m_zone = Zone::Cards;
+            nav();
+        } else if (a) {
+            activateTop(m_topSel);
+        }
+        return;
+    }
+    if (m_zone == Zone::Cards) {
+        if (move < 0 && sel() == 0) {
+            if (fresh) toRail();
+            return;
+        }
+        if (move) select(sel() + move);
+        if (up) {
+            m_zone = Zone::Top;
+            m_onRail = false;
+            if (m_topSel != kTopUser && m_topSel != kTopPlayers && m_topSel != kTopBell) m_topSel = kTopSort;
+            nav();
+        } else if (down) {
+            m_zone = Zone::Bottom;
+            nav();
+        } else if (a) {
+            press(1, sel());
+            play();
+        }
+        return;
+    }
+    const std::vector<int> slots = bottomSlots();
+    int at = static_cast<int>(std::find(slots.begin(), slots.end(), m_bottomSel) - slots.begin());
+    if (at >= static_cast<int>(slots.size())) at = 0;
+    m_bottomSel = slots[(size_t)at];
+    if (move < 0 && at == 0) {
+        if (fresh) toRail();
+        return;
+    }
+    if (move) {
+        const int next = std::clamp(at + move, 0, static_cast<int>(slots.size()) - 1);
+        if (next != at) nav();
+        m_bottomSel = slots[(size_t)next];
+    }
+    if (up || b) {
+        m_zone = Zone::Cards;
+        nav();
+    } else if (a) {
+        activateBottom(m_bottomSel);
+    }
+}
+
+// The rail on the left. Narrow: icons (the pages named under theirs). Opened out (the three bars):
+// wider, everything named beside its icon, and the rest of the old menu in it; each entry slides
+// from one place to the other. The page you're on sits on a pill of the game's colour, which
+// slides to a new page. Chosen, an entry's own shape gets a ring.
+void CardsActivity::drawRailM3(nxui::Renderer& r, float a) {
+    m_railHit.clear();
+    if (a <= 0.001f) return;
+    const M3Colors& c = m_m3;
+    const float e = easeInOut(m_railOpen);
+    const bool focus = m_zone == Zone::Top && m_onRail && !m_moving;
+    const float ring = 0.8f + 0.2f * std::sin(m_decoTime * 5.f);
+    const float spin = m_settings.motion ? m_decoTime * 0.25f : 0.f;
+    auto pressedOf = [this](int index) {
+        return m_pressZone == 0 && m_pressIndex == index ? std::sin(clamp01(m_pressT) * 3.14159f) : 0.f;
+    };
+    if (e > 0.001f) r.drawRect({0.f, 0.f, 1280.f, 720.f}, nxui::Color(0.f, 0.f, 0.f, 0.45f * e * a));
+    const nxui::Rect rail{16.f - 24.f * (1.f - a), 16.f, 84.f + 188.f * e, 688.f};
+    softSurface(r, rail, 42.f, c.surfaceC, (0.9f + 0.08f * e) * a);
+    const float cx = rail.x + 42.f;
+
+    const std::vector<RailEntry> small = railEntries(false), big = railEntries(true);
+    const std::vector<RailEntry>& now = m_railWant ? big : small;
+    auto same = [](const RailEntry& x, const RailEntry& y) { return x.kind == y.kind && x.value == y.value; };
+    auto indexIn = [&](const std::vector<RailEntry>& list, const RailEntry& en) {
+        for (size_t i = 0; i < list.size(); ++i)
+            if (same(list[i], en)) return static_cast<int>(i);
+        return -1;
+    };
+    const RailEntry* chosen = focus && m_railSel >= 0 && m_railSel < static_cast<int>(now.size()) ? &now[(size_t)m_railSel] : nullptr;
+    // Narrow: fixed places, the pages spread between Discord and music. Opened out: a list.
+    int pages = 0;
+    for (const RailEntry& en : small) pages += en.kind == kRailPage ? 1 : 0;
+    const float pitch = pages ? std::min(64.f, (540.f - 168.f) / static_cast<float>(pages)) : 0.f;
+    auto smallY = [&](int i) {
+        const RailEntry& en = small[(size_t)i];
+        if (en.kind == kRailPage) return 168.f + pitch * static_cast<float>(i - 2) + 16.f;
+        return en.value == kTopMenu ? 52.f : en.value == kTopDiscord ? 110.f : en.value == kTopMusic ? 572.f
+             : en.value == kTopPower ? 624.f : 676.f;
+    };
+    const float rh = std::min(46.f, (692.f - 150.f) / static_cast<float>(std::max<size_t>(1, big.size() - 2)));
+    auto bigY = [&](int i) { return i == 0 ? 52.f : i == 1 ? 110.f : 150.f + rh * static_cast<float>(i - 2) + rh * 0.5f; };
+    struct Spot {
+        RailEntry en;
+        float y, alpha;
+        nxui::Rect pill; // the shape it's chosen (and, a page, shown as where you are) in
+    };
+    std::vector<Spot> spots;
+    std::vector<float> pageYs;
+    for (int i = 0; i < static_cast<int>(big.size()); ++i) {
+        const int j = indexIn(small, big[(size_t)i]);
+        const float y = j >= 0 ? smallY(j) + (bigY(i) - smallY(j)) * e : bigY(i);
+        const nxui::Rect narrow{cx - 28.f, y - 16.f, 56.f, 32.f};
+        const nxui::Rect wide{rail.x + 8.f, y - (rh - 6.f) * 0.5f, 256.f, rh - 6.f};
+        spots.push_back({big[(size_t)i], y, j >= 0 ? 1.f : e, lerpRect(narrow, wide, e)});
+        if (big[(size_t)i].kind == kRailPage) pageYs.push_back(y);
+    }
+    // The page pill: its place among the pages eases to the page you're on.
+    float here = 0.f;
+    for (int i = 0, at = 0; i < static_cast<int>(small.size()); ++i)
+        if (small[(size_t)i].kind == kRailPage) {
+            if (small[(size_t)i].value == m_page) here = static_cast<float>(at);
+            ++at;
+        }
+    m_m3Pill = m_m3Pill < 0.f || !m_settings.motion ? here : m_m3Pill + (here - m_m3Pill) * (1.f - std::exp(-m_m3Dt * 14.f));
+    float pillY = -1000.f;
+    if (!pageYs.empty()) {
+        const float at = std::clamp(m_m3Pill, 0.f, static_cast<float>(pageYs.size() - 1));
+        const size_t lo = static_cast<size_t>(at), hi = std::min(lo + 1, pageYs.size() - 1);
+        pillY = pageYs[lo] + (pageYs[hi] - pageYs[lo]) * (at - static_cast<float>(lo));
+        const nxui::Rect narrow{cx - 28.f, pillY - 16.f, 56.f, 32.f};
+        const nxui::Rect wide{rail.x + 8.f, pillY - (rh - 6.f) * 0.5f, 256.f, rh - 6.f};
+        const nxui::Rect fill = lerpRect(narrow, wide, e);
+        if (soft()) softSurface(r, fill, fill.height * 0.5f, c.surface, a, true); // (Soft: pressed in)
+        else r.drawRoundedRect(fill, c.primaryC.withAlpha(a), fill.height * 0.5f);
+    }
+
+    for (const Spot& s : spots) {
+        if (s.alpha <= 0.01f) continue;
+        const float al = s.alpha * a;
+        const int at = indexIn(now, s.en);
+        const bool isChosen = chosen && same(*chosen, s.en);
+        if (s.en.kind == kRailTop && s.en.value == kTopMenu) {
+            const nxui::Rect pill{cx - 28.f, s.y - 20.f, 56.f, 40.f};
+            if (isChosen) {
+                r.drawRoundedRect(pill, c.onSurface.withAlpha(0.10f * al), 20.f);
+                ringRect(r, pill, 20.f, c.primary.withAlpha(ring * al));
+            }
+            icon(r, "menu", cx, s.y, 28.f, c.onSurfaceVar.withAlpha(al));
+            if (at >= 0) m_railHit.push_back({at, {pill.x - 6.f, pill.y - 6.f, pill.width + 12.f, pill.height + 12.f}});
+            continue;
+        }
+        if (s.en.kind == kRailTop && s.en.value == kTopDiscord) { // the big button: a slowly turning "sunny" shape
+            const float fs = 1.f - 0.1f * pressedOf(kTopDiscord);
+            drawBumpy(r, cx, s.y, 31.f * fs, 8, 0.09f, c.primaryC.withAlpha(al), spin);
+            icon(r, "discord", cx, s.y, 34.f * fs, c.onPrimaryC.withAlpha(al));
+            if (isChosen) ringBumpy(r, cx, s.y, 31.f * fs, 8, 0.09f, spin, c.primary.withAlpha(ring * al));
+            if (e > 0.01f) textMid(r, m_fPill, "Discord", cx + 46.f, s.y, c.onSurface.withAlpha(e * al));
+#ifdef SWITCHU_MENU
+            const int dms = m_discord.started() ? m_discord.unreadDms() : 0;
+            if (dms > 0) {
+                const std::string n = dms > 99 ? "99+" : std::to_string(dms);
+                const float bw = std::max(22.f, measured(m_fBadge, n).x + 12.f);
+                const nxui::Rect badge{cx + 10.f, s.y - 36.f, bw, 22.f};
+                r.drawRoundedRect(badge, kM3Error.withAlpha(al), 11.f);
+                textMid(r, m_fBadge, n, badge.x + (bw - measured(m_fBadge, n).x) * 0.5f, badge.y + 11.f, kM3OnError.withAlpha(al));
+            }
+#endif
+            if (at >= 0) m_railHit.push_back({at, {cx - 36.f, s.y - 36.f, 72.f + 150.f * e, 72.f}});
+            continue;
+        }
+        const char* glyph = "folder";
+        std::string name;
+        if (s.en.kind == kRailPage) {
+            const int page = s.en.value;
+            glyph = page == kGames ? "pad" : page == kHomebrew ? "cube" : page == kNintendo ? "store" : page == kMedia ? "playc" : "folder";
+            name = pageName(page);
+        } else if (s.en.kind == kRailTop) {
+            glyph = s.en.value == kTopMusic ? "music" : s.en.value == kTopPower ? "power" : "gear";
+            name = s.en.value == kTopMusic ? "Music" : s.en.value == kTopPower ? "Power" : "Settings";
+        } else {
+            static const char* const kGlyphs[] = {"news", "friends", "copy", "sun", "download", "home", "trophy", "search"};
+            static const char* const kNames[] = {"News", "Users", "Pages", "Quick", "Updates", "Close", "Achievements", "Search"};
+            glyph = kGlyphs[std::clamp(s.en.value, 0, 7)];
+            name = kNames[std::clamp(s.en.value, 0, 7)];
+        }
+        // How much of the page pill is under it (it slides across the pages between).
+        const float under = s.en.kind == kRailPage ? clamp01(1.f - std::abs(pillY - s.y) / 30.f) : 0.f;
+        const nxui::Color onPill = soft() ? c.primary : c.onPrimaryC;
+        if (isChosen) {
+            if (under < 0.5f) r.drawRoundedRect(s.pill, c.onSurface.withAlpha(0.10f * al), s.pill.height * 0.5f);
+            ringRect(r, s.pill, s.pill.height * 0.5f, c.primary.withAlpha(ring * al));
+        }
+        const float pressed = s.en.kind == kRailTop ? pressedOf(s.en.value) : 0.f;
+        const float ix = cx + (s.pill.x + 26.f - cx) * e;
+        icon(r, glyph, ix, s.y, (s.en.kind == kRailPage ? 22.f : 26.f) * (1.f - 0.1f * pressed),
+             mixed(c.onSurfaceVar, onPill, under).withAlpha(al));
+        if (s.en.kind == kRailTop && s.en.value == kTopMusic && m_settings.music) { // playing: a little level meter
+            for (int i = 0; i < 3; ++i) {
+                const float hgt = 3.f + 5.f * (0.5f + 0.5f * std::sin(m_decoTime * (5.f + i * 1.7f) + i));
+                r.drawRect({ix - 8.f + i * 6.f, s.y + 22.f - hgt, 3.f, hgt}, c.primary.withAlpha(0.9f * al));
+            }
+        }
+        if (e < 0.99f && s.en.kind == kRailPage && pitch >= 54.f) { // narrow: the page's name under its icon
+            const std::string shown = fit(m_fBadge, name, 76.f, 0.8f);
+            textMid(r, m_fBadge, shown, cx - measured(m_fBadge, shown).x * 0.4f, s.y + 28.f,
+                    mixed(c.onSurfaceVar, c.onSurface, under).withAlpha((1.f - e) * al), 0.8f);
+        }
+        if (e > 0.01f) { // opened out: beside it
+            const float tx = ix + 30.f;
+            const std::string shown = fit(m_fPill, name, rail.x + rail.width - 20.f - tx, 0.9f);
+            textMid(r, m_fPill, shown, tx, s.y, mixed(c.onSurface, onPill, under).withAlpha(e * al), 0.9f);
+        }
+        if (at >= 0)
+            m_railHit.push_back({at, {s.pill.x - 4.f, s.pill.y - 6.f, s.pill.width + 8.f, s.pill.height + 12.f}});
+    }
+}
+
+// The header, Material 3's way: the page's name big, the status as one connected button group
+// (you and the time, Nextendo, the bell, battery, free space, temperature) and the sort modes as
+// chips. Where each was drawn is kept for touch; chosen, a ring follows its shape.
+void CardsActivity::drawTopBarM3(nxui::Renderer& r, float a) {
+    for (nxui::Rect& hit : m_topHit) hit = {};
+    for (nxui::Rect& hit : m_chipHit) hit = {};
+    if (a <= 0.001f) return;
+    const M3Colors& c = m_m3;
+    const bool top = m_zone == Zone::Top && !m_onRail && !m_moving;
+    const float ring = 0.8f + 0.2f * std::sin(m_decoTime * 5.f);
+    const float spin = m_settings.motion ? m_decoTime * 0.25f : 0.f;
+    auto pressedOf = [this](int index) {
+        return m_pressZone == 0 && m_pressIndex == index ? std::sin(clamp01(m_pressT) * 3.14159f) : 0.f;
+    };
+    const float drop = 18.f * (1.f - a); // (coming in: from a little above, as the bar does)
+
+    // The status: one connected button group, right-aligned.
+    const float gy = 22.f - drop, gh = 52.f, gcy = gy + gh * 0.5f, pad = 16.f, face = 34.f;
+    const bool showFree = m_settings.showFree && !m_free.empty();
+    const bool showTemp = m_settings.showTemp && m_temp >= 0;
+    const std::string players = m_playersTotal < 0 ? "?" : std::to_string(m_playersTotal);
+    const std::string unread = m_unread > 99 ? "99+" : std::to_string(m_unread);
+    const std::string temp = showTemp ? std::to_string(m_temp) + "\xC2\xB0" : std::string();
+    const float w[6] = { // you and the time, Nextendo, the bell, battery, free space, temperature (0: not shown)
+        10.f + face + 12.f + measured(m_fPill, m_clock).x + pad,
+        m_settings.players ? pad + 26.f + 6.f + measured(m_fPill, players).x + pad : 0.f,
+        pad + 26.f + (m_unread > 0 ? 8.f + measured(m_fPill, unread).x : 0.f) + pad,
+        pad + (m_charging ? 18.f : 0.f) + measured(m_fPill, m_battery).x + pad,
+        showFree ? pad + 22.f + 6.f + measured(m_fPill, m_free).x + pad : 0.f,
+        showTemp ? pad + 24.f + measured(m_fPill, temp).x + pad : 0.f,
+    };
+    int count = 0, last = 0;
+    float total = 0.f;
+    for (int i = 0; i < 6; ++i)
+        if (w[i] > 0.f) {
+            total += w[i];
+            ++count;
+            last = i;
+        }
+    total += 4.f * static_cast<float>(count - 1);
+    const float groupLeft = kM3Right - total;
+    float x = groupLeft;
+    if (soft()) softSurface(r, {groupLeft, gy, total, gh}, gh * 0.5f, c.surfaceHigh, a); // (raised as one)
+    for (int i = 0, nth = 0; i < 6; ++i) {
+        if (w[i] <= 0.f) continue;
+        const nxui::Rect seg{x, gy, w[i], gh};
+        const bool first = nth++ == 0;
+        x += w[i] + 4.f;
+        drawSegment(r, seg, c.surfaceHigh.withAlpha(0.95f * a), first, i == last, 12.f);
+        // A button (for touch), and chosen: a ring along its shape.
+        auto place = [&](int item) {
+            m_topHit[item] = seg;
+            if (top && m_topSel == item) ringSegment(r, seg, first, i == last, 12.f, c.primary.withAlpha(ring * a));
+        };
+        const nxui::Color ink = c.onSurfaceVar.withAlpha(a);
+        switch (i) {
+            case 0: { // you (in a "cookie" frame; a dot: online), the time
+                const float fx = seg.x + 10.f + face * 0.5f, ps = 1.f - 0.1f * pressedOf(kTopUser);
+                drawBumpy(r, fx, gcy, (face * 0.5f + 4.f) * ps, 9, 0.08f, c.primary.withAlpha(a), -spin);
+                const float f = face * ps;
+                if (m_avatar && m_avatar->valid())
+                    r.drawTextureRounded(m_avatar.get(), {fx - f * 0.5f, gcy - f * 0.5f, f, f}, f * 0.5f, kWhite.withAlpha(a));
+                else r.drawCircle({fx, gcy}, f * 0.5f, c.secondaryC.withAlpha(a), 32);
+                r.drawCircle({fx + 13.f, gcy + 13.f}, 6.5f, c.surfaceHigh.withAlpha(a), 16);
+                r.drawCircle({fx + 13.f, gcy + 13.f}, 4.5f, (m_online ? kGreen : c.outline).withAlpha(a), 16);
+                textMid(r, m_fPill, m_clock, seg.x + 10.f + face + 12.f, gcy, c.onSurface.withAlpha(a));
+                place(kTopUser);
+                break;
+            }
+            case 1:
+                icon(r, "friends", seg.x + pad + 13.f, gcy, 26.f * (1.f - 0.1f * pressedOf(kTopPlayers)), ink);
+                textMid(r, m_fPill, players, seg.x + pad + 32.f, gcy, ink);
+                place(kTopPlayers);
+                break;
+            case 2:
+                icon(r, "bell", seg.x + pad + 13.f, gcy, 26.f * (1.f - 0.1f * pressedOf(kTopBell)),
+                     (m_unread > 0 ? c.primary : c.onSurfaceVar).withAlpha(a));
+                if (m_unread > 0) textMid(r, m_fPill, unread, seg.x + pad + 34.f, gcy, c.onSurface.withAlpha(a));
+                place(kTopBell);
+                break;
+            case 3: {
+                float bx = seg.x + pad;
+                if (m_charging) {
+                    switchu::battery_drawing::drawLightningBolt(r, {bx - 3.f, gcy - 11.f, 22.f, 22.f}, kGreen.withAlpha(a),
+                                                                nxui::Color(0.f, 0.f, 0.f, 0.25f * a), 0.f);
+                    bx += 18.f;
+                }
+                textMid(r, m_fPill, m_battery, bx, gcy, ink);
+                break;
+            }
+            case 4:
+                icon(r, "sdcard", seg.x + pad + 11.f, gcy, 22.f, ink);
+                textMid(r, m_fPill, m_free, seg.x + pad + 28.f, gcy, ink);
+                break;
+            case 5: { // red and pulsing when hot
+                const bool hot = m_temp >= 60, warm = m_temp >= 48;
+                const float pulse = hot && m_settings.motion ? 0.55f + 0.45f * std::sin(m_decoTime * 6.f) : 1.f;
+                const nxui::Color tone = hot ? kRed : warm ? nxui::Color(1.f, 0.72f, 0.3f, 1.f) : c.onSurfaceVar;
+                icon(r, "thermo", seg.x + pad + 11.f, gcy, 22.f, tone.withAlpha(a * pulse));
+                textMid(r, m_fPill, temp, seg.x + pad + 24.f, gcy, tone.withAlpha(a));
+                break;
+            }
+            default: break;
+        }
+    }
+
+    // The page's name, big, and how many are on it.
+    const float room = groupLeft - 24.f - kM3Left;
+    const std::string title = pageName(m_page);
+    const float ts = fitScale(m_fHead, title, room, 0.6f);
+    const std::string shown = fit(m_fHead, title, room, ts);
+    const int n = static_cast<int>(games().size());
+    const bool apps = m_page == kHomebrew || m_page == kNintendo || m_page == kMedia;
+    const std::string sub = n == 1 ? tr(apps ? "1 app" : "1 game") : trf(apps ? "{n} apps" : "{n} games", {std::to_string(n)});
+    // (Halo: in the middle of the screen, or of the room left of the status when that's nearer)
+    auto middle = [&](float w) { return halo() ? std::max(kM3Left, std::min(640.f - w * 0.5f, groupLeft - 24.f - w)) : kM3Left; };
+    textMid(r, m_fHead, shown, middle(measured(m_fHead, shown).x * ts), 44.f - drop, c.onSurface.withAlpha(a), ts);
+    textMid(r, m_fBody, sub, middle(measured(m_fBody, sub).x) + 2.f, 80.f - drop, c.onSurfaceVar.withAlpha(a));
+
+    // The chips: the sort modes (the Games page); elsewhere the sort button goes to the next page.
+    const float chipY = 98.f - drop, chipH = 36.f;
+    auto chipW = [&](const std::string& label) { return 14.f + 20.f + 8.f + measured(m_fPill, label).x * 0.9f + 18.f; };
+    auto chip = [&](int index, float cx0, const std::string& label, const char* glyph, bool on, bool focus) {
+        const float cw = chipW(label);
+        const nxui::Rect box{cx0, chipY, cw, chipH};
+        if (soft()) softSurface(r, box, chipH * 0.5f, c.surfaceC, a, on); // (Soft: pressed in when on)
+        else r.drawRoundedRect(box, on ? c.primary.withAlpha(a) : c.surfaceC.withAlpha(0.9f * a), chipH * 0.5f);
+        const nxui::Color ink = (on ? (soft() ? c.primary : c.onPrimary) : c.onSurfaceVar).withAlpha(a);
+        icon(r, glyph, cx0 + 24.f, chipY + chipH * 0.5f, 20.f, ink);
+        textMid(r, m_fPill, label, cx0 + 42.f, chipY + chipH * 0.5f, ink, 0.9f);
+        m_chipHit[index] = box;
+        if (focus && top && m_topSel == kTopSort) ringRect(r, box, chipH * 0.5f, c.primary.withAlpha(ring * a));
+        return cw;
+    };
+    if (m_page == kGames) {
+        static const char* const kSortGlyphs[] = {"history", "az", "trend", "order"}; // (as kSortNames)
+        float cx0 = kM3Left;
+        if (halo()) { // the row of chips in the middle
+            float all = 8.f * 3.f;
+            for (int i = 0; i < 4; ++i) all += chipW(tr(kSortNames[kSortCycle[i]]));
+            cx0 = 640.f - all * 0.5f;
+        }
+        for (int i = 0; i < 4; ++i) {
+            const int sort = kSortCycle[i];
+            const bool on = sort == m_settings.sort;
+            cx0 += chip(i, cx0, tr(kSortNames[sort]), on ? "check" : kSortGlyphs[sort], on, on) + 8.f;
+        }
+    } else {
+        int pos = pagePos(m_page);
+        for (int i = 0; i < pageCount(); ++i) { // the next page shown (as switchPage)
+            pos = (pos + 1) % pageCount();
+            if (!pageHidden(m_settings.pageOrder[(size_t)pos])) break;
+        }
+        const std::string next = pageName(m_settings.pageOrder[(size_t)pos]);
+        chip(0, halo() ? 640.f - chipW(next) * 0.5f : kM3Left, next, "next", false, true);
+    }
+}
+
+// The panel, Material 3's way: a round sheet; the game's title picture (or its icon), its name
+// big, what's known about it, and its buttons as one connected group (bottomSlots).
+void CardsActivity::drawPanelM3(nxui::Renderer& r, float a) {
+    for (nxui::Rect& hit : m_bottomHit) hit = {};
+    if (a <= 0.001f) return;
+    const M3Colors& c = m_m3;
+    const nxui::Rect panel{kPanel.x, kPanel.y + 40.f * (1.f - a), kPanel.width, kPanel.height};
+    softSurface(r, panel, kPanelRadius, c.surfaceHigh, 0.94f * a);
+    const Game* gp = current();
+    if (!gp) return;
+    const Game& g = *gp;
+    const bool running = isRunning(g.id);
+    // Its details fade and slide in when the chosen game changes.
+    const float d = easeOut(m_detailIn);
+    const float da = a * d, dx = 14.f * (1.f - d);
+    const float cy = panel.y + panel.height * 0.5f;
+
+    // The buttons, on the right: Play big, then the rest square.
+    const bool bottom = m_zone == Zone::Bottom;
+    const float ring = 0.8f + 0.2f * std::sin(m_decoTime * 5.f);
+    const std::vector<int> slots = bottomSlots();
+    const float bh = 76.f, playW = 188.f, sq = 76.f, gap = soft() ? 14.f : 4.f;
+    const float left = panel.x + panel.width - 24.f - playW - static_cast<float>(slots.size() - 1) * (sq + gap);
+    float x = left;
+    for (size_t i = 0; i < slots.size(); ++i) {
+        const int slot = slots[i];
+        const float w = slot == 0 ? playW : sq;
+        const nxui::Rect box{x, cy - bh * 0.5f, w, bh};
+        x += w + gap;
+        m_bottomHit[slot] = box;
+        const float pressed = m_pressZone == 2 && m_pressIndex == slot ? std::sin(clamp01(m_pressT) * 3.14159f) : 0.f;
+        const nxui::Rect b = scaled(box, 1.f - 0.06f * pressed);
+        const bool first = i == 0, lastOne = i + 1 == slots.size();
+        const float round = slot == 0 ? bh * 0.5f : 24.f; // (Soft: each button raised on its own)
+        if (soft()) softSurface(r, b, round, slot == 0 ? c.primaryC : c.secondaryC, a);
+        else drawSegment(r, b, (slot == 0 ? c.primaryC : c.secondaryC).withAlpha(a), first, lastOne, 16.f);
+        if (bottom && m_bottomSel == slot) {
+            if (soft()) ringRect(r, b, round, c.primary.withAlpha(ring * a));
+            else ringSegment(r, b, first, lastOne, 16.f, c.primary.withAlpha(ring * a));
+        }
+        const nxui::Color ink = (slot == 0 ? c.onPrimaryC : c.onSecondaryC).withAlpha(a);
+        const float bx = b.x + b.width * 0.5f, by = b.y + b.height * 0.5f;
+        switch (slot) {
+            case 0: {
+                const char* word = running ? "Resume" : g.action == "get" ? "Get"
+                                 : g.path.empty() && g.action.empty() && !g.homebrew ? "Play" : "Open";
+                const float ww = 26.f + 10.f + measured(m_fPlay, word).x;
+                icon(r, "play", bx - ww * 0.5f + 13.f, by, 26.f, ink);
+                textMid(r, m_fPlay, word, bx - ww * 0.5f + 36.f, by, ink);
+                break;
+            }
+            case 4: icon(r, "photo", bx, by, 32.f, ink); break;
+            case 1: icon(r, "dots", bx, by, 32.f, ink); break;
+            case 2: icon(r, "grid", bx, by, 30.f, ink); break;
+            case 3:
+#ifdef SWITCHU_MENU
+                if (m_settings.panelApp == "news") {
+                    icon(r, "news", bx, by, 32.f, ink);
+                } else { // a card's own picture in it
+                    const Game* card = panelCard();
+                    auto it = card ? m_art.find(card->id) : m_art.end();
+                    const nxui::Texture* pic =
+                        it != m_art.end() && it->second.icon && it->second.icon->valid() ? it->second.icon.get() : nullptr;
+                    if (pic) {
+                        r.drawTextureRounded(pic, {bx - 22.f, by - 22.f, 44.f, 44.f}, 12.f, kWhite.withAlpha(a));
+                    } else {
+                        icon(r, "play", bx, by, 28.f, ink);
+                        if (card) wantPanelIcon(*card);
+                    }
+                }
+#else
+                icon(r, "home", bx, by, 32.f, ink);
+#endif
+                break;
+            default: break;
+        }
+    }
+
+    // On the left: its title picture (Settings > Look > Title pictures) or its icon.
+    float tx = panel.x + 30.f + dx;
+    if (const nxui::Texture* ic = gameIconTexture()) {
+        auto art = m_art.find(g.id);
+        if (art != m_art.end() && art->second.iconKind == ArtKind::Title) {
+            const float aspect = ic->height() > 0 ? static_cast<float>(ic->width()) / static_cast<float>(ic->height()) : 1.f;
+            const float h = std::min(120.f, 240.f / std::max(aspect, 0.1f)), w = h * aspect;
+            r.drawTexture(ic, {tx, cy - h * 0.5f, w, h}, kWhite.withAlpha(da));
+            tx += w + 26.f;
+        } else {
+            const nxui::Rect box{tx, cy - 52.f, 104.f, 104.f};
+            if (!g.action.empty()) r.drawTexture(ic, box, kWhite.withAlpha(da)); // HomeNX's icon as it's drawn
+            else r.drawTextureRounded(ic, box, 28.f, kWhite.withAlpha(da));
+            tx += box.width + 26.f;
+        }
+    }
+    // The words wait until the panel has landed (see drawPanel).
+    if (a < 0.999f) return;
+    const float right = left - 24.f;
+    const float ts = fitScale(m_fHead, g.name, right - tx, 0.55f);
+    textMid(r, m_fHead, fit(m_fHead, g.name, right - tx, ts), tx, cy - 20.f, c.onSurface.withAlpha(da), ts);
+    std::vector<std::string> facts;
+    if (!g.action.empty()) {
+        if (!g.author.empty()) facts.push_back(g.author);
+    } else if (g.homebrew && !g.path.empty()) {
+        facts.push_back(g.author.empty() ? tr("Homebrew") : trf("Homebrew by {author}", {g.author}));
+    } else {
+        facts.push_back(playTime(g.playSeconds));
+        facts.push_back(running ? tr("Open now: Resume carries on") : lastPlayed(g.lastPlayed));
+    }
+    if (!g.version.empty()) {
+        const std::string vn = versionName(g.version);
+        facts.push_back(vn.empty() ? g.version : vn);
+    }
+    if (const NroUpdate* u = nroUpdate(g)) {
+        const std::string to = versionName(u->latest);
+        facts.push_back((to.empty() ? tr("Update to the latest version") : trf("Update to {version}", {to})) + " (+)");
+    }
+    float fx = tx;
+    const float fy = cy + 24.f;
+    for (size_t i = 0; i < facts.size() && fx < right - 40.f; ++i) {
+        if (i) {
+            r.drawCircle({fx + 10.f, fy}, 2.5f, c.outline.withAlpha(da), 12);
+            fx += 20.f;
+        }
+        const std::string s = fit(m_fPill, facts[i], right - fx, 0.9f);
+        textMid(r, m_fPill, s, fx, fy, c.onSurfaceVar.withAlpha(da), 0.9f);
+        fx += measured(m_fPill, s).x * 0.9f;
+    }
+}
+
+// The power menu, Material 3's way: a round sheet, each choice a round tile with its icon in a
+// shape of its own; the chosen one fills with the game's colour (Power Off: the error colours).
+void CardsActivity::drawPowerM3(nxui::Renderer& r) {
+    const M3Colors& c = m_m3;
+    const float a = easeOut(m_powerIn);
+    const float ring = 0.8f + 0.2f * std::sin(m_decoTime * 5.f);
+    const float spin = m_settings.motion ? m_decoTime * 0.25f : 0.f;
+    r.drawRect({0.f, 0.f, 1280.f, 720.f}, nxui::Color(0.f, 0.f, 0.f, 0.55f * a));
+    const nxui::Rect card = scaled(kPowerCard, 0.94f + 0.06f * easeOutBack(m_powerIn));
+    softSurface(r, card, 44.f, c.surfaceC, 0.98f * a);
+    const float dy = card.y - kPowerCard.y, hy = kPowerCard.y + 44.f + dy;
+    drawBumpy(r, kPowerCard.x + 52.f, hy, 22.f, 9, 0.08f, c.primaryC.withAlpha(a), spin);
+    icon(r, "power", kPowerCard.x + 52.f, hy, 24.f, c.onPrimaryC.withAlpha(a));
+    textMid(r, m_fTitle, "Power", kPowerCard.x + 86.f, hy, c.onSurface.withAlpha(a));
+    const std::string hint = "A Choose    B Back";
+    textMid(r, m_fBody, hint, kPowerCard.x + kPowerCard.width - 36.f - measured(m_fBody, hint).x, hy, c.onSurfaceVar.withAlpha(a));
+    static const int kLobes[4] = {9, 8, 4, 6}; // a cookie, a sun, a clover, a flower
+    static const float kDepth[4] = {0.08f, 0.09f, 0.14f, 0.11f};
+    const int n = std::min<int>(4, static_cast<int>(m_powerItems.size()));
+    for (int i = 0; i < n; ++i) {
+        // The chosen one rises a little and fills with the game's colour.
+        float& lift = m_powerLift[i];
+        const float want = i == m_powerSel ? 1.f : 0.f;
+        lift += (want - lift) * (m_settings.motion ? 0.25f : 1.f);
+        const PowerLook& look = kPowerLooks[i];
+        const float rise = easeOut((m_powerIn - 0.06f * i) / 0.8f); // they rise in, one by one
+        nxui::Rect tile = scaled(powerTile(i), 1.f + 0.04f * lift);
+        tile.y += dy - 6.f * lift + 30.f * (1.f - rise);
+        const float ta = a * rise;
+        if (soft()) softSurface(r, tile, 32.f, c.surfaceHigh, ta, lift > 0.5f);
+        else r.drawRoundedRect(tile, mixed(c.surfaceHigh, c.primaryC, lift).withAlpha(ta), 32.f);
+        if (lift > 0.5f) ringRect(r, tile, 32.f, c.primary.withAlpha(ring * ta));
+        const bool off = i == 2;
+        const nxui::Color shape = off ? kM3Error : mixed(c.secondaryC, c.primary, lift);
+        const nxui::Color glyph = off ? kM3OnError : mixed(c.onSecondaryC, c.onPrimary, lift);
+        const float ix = tile.x + tile.width * 0.5f, iy = tile.y + 80.f;
+        drawBumpy(r, ix, iy, 40.f + 4.f * lift, kLobes[i], kDepth[i], shape.withAlpha(ta), spin * (0.3f + 0.7f * lift));
+        icon(r, look.glyph, ix, iy, 34.f, glyph.withAlpha(ta));
+        const nxui::Color ink = mixed(c.onSurface, soft() ? c.primary : c.onPrimaryC, lift);
+        const std::string name = look.name;
+        textMid(r, m_fLabel, name, tile.x + (tile.width - measured(m_fLabel, name).x) * 0.5f, tile.y + 150.f, ink.withAlpha(ta));
+        const std::string about = fit(m_fBody, look.about, tile.width - 20.f, 0.85f);
+        textMid(r, m_fBody, about, tile.x + (tile.width - measured(m_fBody, about).x * 0.85f) * 0.5f, tile.y + 180.f,
+                ink.withAlpha(0.8f * ta), 0.85f);
+    }
+}
+
 // One row: a toggle switch, a slider, a choice (< value >), a value, or an action.
 void CardsActivity::drawRow(nxui::Renderer& r, MenuItem& item, const nxui::Rect& row, bool chosen, float a, bool wide) {
     const float ring = 0.8f + 0.2f * std::sin(m_decoTime * 5.f);
@@ -15098,28 +18360,56 @@ void CardsActivity::drawRow(nxui::Renderer& r, MenuItem& item, const nxui::Rect&
     }
     const float cy = row.y + row.height * 0.5f;
     float x = row.x + 18.f;
-    if (item.picture) {
+    if (item.mediaTrack) {
+        constexpr float Size = 48.f;
+        const nxui::Rect tile{x, cy - Size * 0.5f, Size, Size};
+        const nxui::Texture* cover = nullptr;
+#ifdef SWITCHU_MENU
+        if (const auto found = m_switubeCovers.find(item.coverUrl); found != m_switubeCovers.end())
+            cover = found->second.get();
+#endif
+        if (cover) {
+            drawCover(r, cover, tile, 8.f, kWhite.withAlpha(a));
+        } else {
+            r.drawRoundedRect(tile, nxui::Color(1.f, 1.f, 1.f, 0.10f * a), 8.f);
+            icon(r, "music", tile.x + Size * 0.5f, cy, 22.f, kMuted.withAlpha(a));
+        }
+        x += Size + 16.f;
+    } else if (item.picture) {
         const float s = std::min(40.f, row.height - 10.f);
         r.drawTextureRounded(item.picture, {x, cy - s * 0.5f, s, s}, s * 0.5f, kWhite.withAlpha(a));
         x += s + 14.f;
     } else if (item.glyph) { // its icon on a little glass tile
         const float s = std::min(34.f, row.height - 12.f);
         const nxui::Rect tile{x, cy - s * 0.5f, s, s};
-        r.drawRoundedRect(tile, item.danger ? nxui::Color(1.f, 0.27f, 0.25f, 0.85f * a) : nxui::Color(1.f, 1.f, 1.f, 0.12f * a),
-                          s * 0.3f);
-        icon(r, item.glyph, tile.x + s * 0.5f, cy, s * 0.58f, kWhite.withAlpha(a));
+        if (m3()) {
+            r.drawRoundedRect(tile, (item.danger ? kM3Error : m_m3.secondaryC).withAlpha(a), s * 0.5f);
+            icon(r, item.glyph, tile.x + s * 0.5f, cy, s * 0.58f, (item.danger ? kM3OnError : m_m3.onSecondaryC).withAlpha(a));
+        } else {
+            r.drawRoundedRect(tile, item.danger ? nxui::Color(1.f, 0.27f, 0.25f, 0.85f * a) : nxui::Color(1.f, 1.f, 1.f, 0.12f * a),
+                              s * 0.3f);
+            icon(r, item.glyph, tile.x + s * 0.5f, cy, s * 0.58f, kWhite.withAlpha(a));
+        }
         x += s + 14.f;
     }
     // The control on the right, and the room it leaves for the label.
     const float right = row.x + row.width - 18.f;
     float control = 0.f;
-    const nxui::Color blue = nxui::Color(0.55f, 0.75f, 1.f, a);
+    const nxui::Color blue = m3() ? m_m3.primary.withAlpha(a) : nxui::Color(0.55f, 0.75f, 1.f, a);
     switch (item.kind) {
         case MenuItem::Toggle: {
             const float on = item.level ? item.level() : 0.f;
             if (item.anim < 0.f) item.anim = on;
             item.anim += (on - item.anim) * (m_settings.motion ? 0.3f : 1.f);
             const nxui::Rect track{right - 56.f, cy - 16.f, 56.f, 32.f};
+            if (m3()) { // Material 3's switch: off, an outlined track and a small handle; on, filled and a bigger one
+                const float t = item.anim;
+                r.drawRoundedRect(track, mixed(m_m3.surfaceHigh, m_m3.primary, t).withAlpha(a), 16.f);
+                if (t < 0.99f) r.drawRoundedRectOutline(track, m_m3.outline.withAlpha((1.f - t) * a), 16.f, 2.f);
+                r.drawCircle({track.x + 16.f + 24.f * t, cy}, 8.f + 4.f * t, mixed(m_m3.outline, m_m3.onPrimary, t).withAlpha(a), 24);
+                control = 70.f;
+                break;
+            }
             r.drawRoundedRect(track, nxui::Color(1.f, 1.f, 1.f, 0.22f * a), 16.f);
             r.drawRoundedRect(track, kGreen.withAlpha(item.anim * a), 16.f);
             const float knob = track.x + 16.f + 24.f * item.anim;
@@ -15132,6 +18422,18 @@ void CardsActivity::drawRow(nxui::Renderer& r, MenuItem& item, const nxui::Rect&
             const float v = item.level ? clamp01(item.level()) : 0.f;
             const float bw = wide ? 220.f : 150.f;
             const nxui::Rect bar{right - bw, cy - 4.f, bw, 8.f};
+            if (m3()) { // Material 3's slider: a thick track, filled in the game's colour, a bar for a handle
+                const float hx = bar.x + bar.width * v;
+                const nxui::Rect filled{bar.x, cy - 8.f, hx - 6.f - bar.x, 16.f};
+                const nxui::Rect rest{hx + 6.f, cy - 8.f, bar.x + bar.width - hx - 6.f, 16.f};
+                if (filled.width > 2.f) r.drawRoundedRect(filled, m_m3.primary.withAlpha(a), std::min(8.f, filled.width * 0.5f));
+                if (rest.width > 2.f) r.drawRoundedRect(rest, m_m3.secondaryC.withAlpha(a), std::min(8.f, rest.width * 0.5f));
+                r.drawRoundedRect({hx - 2.f, cy - 20.f, 4.f, 40.f}, m_m3.primary.withAlpha(a), 2.f);
+                const std::string pct = item.value ? item.value() : std::string();
+                textMid(r, m_fBody, pct, bar.x - 16.f - measured(m_fBody, pct).x, cy, m_m3.onSurfaceVar.withAlpha(a));
+                control = bw + 70.f;
+                break;
+            }
             r.drawRoundedRect(bar, nxui::Color(1.f, 1.f, 1.f, 0.22f * a), 4.f);
             r.drawRoundedRect({bar.x, bar.y, std::max(8.f, bar.width * v), bar.height}, accent(a), 4.f);
             r.drawCircle({bar.x + bar.width * v, cy}, 11.f, kWhite.withAlpha(a), 24);
@@ -15145,7 +18447,7 @@ void CardsActivity::drawRow(nxui::Renderer& r, MenuItem& item, const nxui::Rect&
             const std::string v = item.value ? item.value() : std::string();
             const float vw = measured(m_fPill, v).x;
             const nxui::Rect pill{right - vw - 60.f, cy - 18.f, vw + 60.f, 36.f};
-            r.drawRoundedRect(pill, nxui::Color(1.f, 1.f, 1.f, (chosen ? 0.14f : 0.08f) * a), 18.f);
+            r.drawRoundedRect(pill, m3() ? m_m3.secondaryC.withAlpha(a) : nxui::Color(1.f, 1.f, 1.f, (chosen ? 0.14f : 0.08f) * a), 18.f);
             chevron(r, pill.x + 16.f, cy, 13.f, kMuted.withAlpha(0.75f * a), -1.f);
             textMid(r, m_fPill, v, pill.x + 30.f, cy, blue);
             chevron(r, pill.x + pill.width - 16.f, cy, 13.f, kMuted.withAlpha(0.75f * a));
@@ -15170,12 +18472,13 @@ void CardsActivity::drawRow(nxui::Renderer& r, MenuItem& item, const nxui::Rect&
         }
     }
     const float room = right - control - x;
-    const nxui::Color labelColour = item.danger ? nxui::Color(1.f, 0.45f, 0.42f, a)
-                                  : item.kind == MenuItem::Info && !item.value ? kMuted.withAlpha(a)
-                                                                               : kWhite.withAlpha(a);
-    if (!item.detail.empty() && (wide || item.kind == MenuItem::Info)) {
+    const nxui::Color soft = m3() ? m_m3.onSurfaceVar : kMuted;
+    const nxui::Color labelColour = item.danger ? (m3() ? kM3Error.withAlpha(a) : nxui::Color(1.f, 0.45f, 0.42f, a))
+                                  : item.kind == MenuItem::Info && !item.value ? soft.withAlpha(a)
+                                                                               : (m3() ? m_m3.onSurface : kWhite).withAlpha(a);
+    if (!item.detail.empty() && (wide || item.mediaTrack || item.kind == MenuItem::Info)) {
         textMid(r, m_fPill, fit(m_fPill, item.label, room), x, cy - 11.f, labelColour);
-        textMid(r, m_fBody, fit(m_fBody, item.detail, room, 0.88f), x, cy + 13.f, kMuted.withAlpha(0.8f * a), 0.88f);
+        textMid(r, m_fBody, fit(m_fBody, item.detail, room, 0.88f), x, cy + 13.f, soft.withAlpha(0.8f * a), 0.88f);
     } else {
         textMid(r, m_fPill, fit(m_fPill, item.label, room), x, cy, labelColour);
     }
@@ -15189,10 +18492,14 @@ void CardsActivity::drawPopup(nxui::Renderer& r) {
         nxui::Rect box{kGearX + 38.f - 460.f, 84.f - 12.f * (1.f - a), 460.f, 60.f + rows * 74.f + 40.f};
         r.drawRoundedRect({box.x - 4.f, box.y + 10.f, box.width + 8.f, box.height + 4.f}, nxui::Color(0.f, 0.f, 0.f, 0.28f * a),
                           28.f); // its shadow
-        frost(r, box, 24.f, nxui::Color(0.10f, 0.11f, 0.15f, 0.82f * a));
-        r.drawRoundedRectOutline(box, nxui::Color(1.f, 1.f, 1.f, 0.14f * a), 24.f, 1.5f);
-        r.drawGradientRect({box.x + 2.f, box.y + 2.f, box.width - 4.f, 56.f}, nxui::Color(1.f, 1.f, 1.f, 0.06f * a),
-                           nxui::Color(1.f, 1.f, 1.f, 0.f));
+        if (m3()) {
+            softSurface(r, box, 32.f, m_m3.surfaceC, 0.98f * a);
+        } else {
+            frost(r, box, 24.f, nxui::Color(0.10f, 0.11f, 0.15f, 0.82f * a));
+            r.drawRoundedRectOutline(box, nxui::Color(1.f, 1.f, 1.f, 0.14f * a), 24.f, 1.5f);
+            r.drawGradientRect({box.x + 2.f, box.y + 2.f, box.width - 4.f, 56.f}, nxui::Color(1.f, 1.f, 1.f, 0.06f * a),
+                               nxui::Color(1.f, 1.f, 1.f, 0.f));
+        }
         icon(r, "bell", box.x + 32.f, box.y + 30.f, 24.f, kWhite.withAlpha(a));
         textMid(r, m_fLabel, "Notifications", box.x + 54.f, box.y + 30.f, kWhite.withAlpha(a));
         if (m_notifRows.empty())
@@ -15223,19 +18530,25 @@ void CardsActivity::drawPopup(nxui::Renderer& r) {
     r.drawRect({0.f, 0.f, 1280.f, 720.f}, nxui::Color(0.f, 0.f, 0.f, dim));
     nxui::Rect base;
     float rowH = 56.f;
-    popupGeometry(menu.size(), base, rowH);
+    popupGeometry(menu.size(), base, rowH, m_switubeBrowseOpen);
     const nxui::Rect box = scaled(base, 0.94f + 0.06f * a);
     r.drawRoundedRect({box.x - 4.f, box.y + 12.f, box.width + 8.f, box.height + 4.f}, nxui::Color(0.f, 0.f, 0.f, 0.3f * a),
                       32.f); // its shadow
-    frost(r, box, 28.f, nxui::Color(0.10f, 0.11f, 0.15f, 0.85f * a));
-    r.drawRoundedRectOutline(box, nxui::Color(1.f, 1.f, 1.f, 0.14f * a), 28.f, 1.5f);
-    r.drawGradientRect({box.x + 2.f, box.y + 2.f, box.width - 4.f, 60.f}, nxui::Color(1.f, 1.f, 1.f, 0.06f * a),
-                       nxui::Color(1.f, 1.f, 1.f, 0.f)); // a sheen
-    r.drawText(fit(m_fLabel, title, box.width - 48.f), {box.x + 26.f, box.y + 22.f}, &m_fLabel, kWhite.withAlpha(a));
+    if (m3()) {
+        softSurface(r, box, 36.f, m_m3.surfaceC, 0.98f * a);
+    } else {
+        frost(r, box, 28.f, nxui::Color(0.10f, 0.11f, 0.15f, 0.85f * a));
+        r.drawRoundedRectOutline(box, nxui::Color(1.f, 1.f, 1.f, 0.14f * a), 28.f, 1.5f);
+        r.drawGradientRect({box.x + 2.f, box.y + 2.f, box.width - 4.f, 60.f}, nxui::Color(1.f, 1.f, 1.f, 0.06f * a),
+                           nxui::Color(1.f, 1.f, 1.f, 0.f)); // a sheen
+    }
+    r.drawText(fit(m_fLabel, title, box.width - 48.f), {box.x + 26.f, box.y + 22.f}, &m_fLabel,
+               (m3() ? m_m3.onSurface : kWhite).withAlpha(a));
     // The rows as one grouped list: a glass block, hairlines between them.
-    const size_t n = menu.size(), shown = std::min(n, kPopupRows), top = popupTop(n, m_menuSel);
+    const auto visibleRows = m_switubeBrowseOpen ? kMusicPopupRows : kPopupRows;
+    const size_t n = menu.size(), shown = std::min(n, visibleRows), top = popupTop(n, m_menuSel, visibleRows);
     r.drawRoundedRect({box.x + 14.f, box.y + 62.f, box.width - 28.f, rowH * static_cast<float>(shown) + 2.f},
-                      nxui::Color(1.f, 1.f, 1.f, 0.05f * a), 18.f);
+                      m3() ? m_m3.surfaceHigh.withAlpha(a) : nxui::Color(1.f, 1.f, 1.f, 0.05f * a), m3() ? 24.f : 18.f);
     for (size_t i = top; i < top + shown; ++i) {
         const nxui::Rect row{box.x + 14.f, box.y + 66.f + rowH * static_cast<float>(i - top), box.width - 28.f, rowH - 6.f};
         const int at = static_cast<int>(i);
@@ -15246,7 +18559,10 @@ void CardsActivity::drawPopup(nxui::Renderer& r) {
     // The keys, the chosen row's own too (X / Y) where it has them.
     std::vector<std::pair<const char*, const char*>> keys;
     const MenuItem* on = m_menuSel >= 0 && m_menuSel < static_cast<int>(n) ? &menu[(size_t)m_menuSel] : nullptr;
-    if (!on || on->kind != MenuItem::Info) keys.push_back({"A", on && on->aHint ? on->aHint : "Choose"});
+    if (on && on->songOptions) { // (YouTube Music's songs: X has their options)
+        keys.push_back({"A", "Play"});
+        keys.push_back({"X", "Options"});
+    } else if (!on || on->kind != MenuItem::Info) keys.push_back({"A", on && on->aHint ? on->aHint : "Choose"});
     if (on && on->onX) keys.push_back({"X", on->xHint ? on->xHint() : "X"});
     if (on && on->onY) keys.push_back({"Y", on->yHint ? on->yHint() : "Y"});
     keys.push_back({"B", "Back"});
@@ -15263,12 +18579,17 @@ void CardsActivity::drawHints(nxui::Renderer& r, float right, float cy,
     float x = right;
     for (auto it = std::rbegin(hints); it != std::rend(hints); ++it) {
         x -= measured(m_fBody, it->second).x * 0.9f;
-        textMid(r, m_fBody, it->second, x, cy, kMuted.withAlpha(a), 0.9f);
+        textMid(r, m_fBody, it->second, x, cy, (m3() ? m_m3.onSurfaceVar : kMuted).withAlpha(a), 0.9f);
         const float bw = std::max(28.f, measured(m_fBadge, it->first).x + 16.f);
         const nxui::Rect pill{x - 8.f - bw, cy - 14.f, bw, 28.f};
-        r.drawRoundedRect(pill, nxui::Color(1.f, 1.f, 1.f, 0.16f * a), 14.f);
-        r.drawRoundedRectOutline(pill, nxui::Color(1.f, 1.f, 1.f, 0.22f * a), 14.f, 1.f);
-        textMid(r, m_fBadge, it->first, pill.x + (bw - measured(m_fBadge, it->first).x) * 0.5f, cy, kWhite.withAlpha(a));
+        if (m3()) {
+            r.drawRoundedRect(pill, m_m3.secondaryC.withAlpha(a), 14.f);
+        } else {
+            r.drawRoundedRect(pill, nxui::Color(1.f, 1.f, 1.f, 0.16f * a), 14.f);
+            r.drawRoundedRectOutline(pill, nxui::Color(1.f, 1.f, 1.f, 0.22f * a), 14.f, 1.f);
+        }
+        textMid(r, m_fBadge, it->first, pill.x + (bw - measured(m_fBadge, it->first).x) * 0.5f, cy,
+                (m3() ? m_m3.onSecondaryC : kWhite).withAlpha(a));
         x = pill.x - 22.f;
     }
 }
@@ -15317,12 +18638,16 @@ void CardsActivity::drawQuick(nxui::Renderer& r) {
     // The music player: the song, its buttons, how far it is.
     const nxui::Rect player{x0, p.y + kQPlayerY, w, kQPlayerH};
     box(player, false);
-    const bool spot = spotifyOn();
+    // The source: YouTube Music (yt), Spotify (sp), or HOME's songs; spot: one of the two services.
+    const bool yt = switubeOn(), sp = spotifyOn(), spot = yt || sp;
     std::string song = m_settings.music && !m_audio.trackName().empty() ? m_audio.trackName() : std::string("Not playing");
-    if (spot) song = !m_sp.track.empty() ? m_sp.track : spotifySignedIn() ? std::string("Nothing playing") : m_sp.device;
+    if (yt) song = !m_sp.track.empty() ? m_sp.track : m_sp.connected ? "Nothing playing" : "Connecting to HomeNX Media...";
+    if (sp) song = !m_sp.track.empty() ? m_sp.track : spotifySignedIn() ? std::string("Nothing playing") : m_sp.device;
     const float ss = fitScale(m_fPill, song, w - 36.f, 0.8f);
     textMid(r, m_fPill, fit(m_fPill, song, w - 36.f, ss), player.x + 18.f, player.y + 26.f, kWhite.withAlpha(a), ss);
-    const std::string from = !spot ? tr("HOME music") : m_sp.artist.empty() ? std::string("Spotify") : "Spotify    " + m_sp.artist;
+    const std::string from = !spot ? tr("HOME music")
+                           : sp ? (m_sp.artist.empty() ? std::string("Spotify") : "Spotify    " + m_sp.artist)
+                           : m_sp.artist.empty() ? std::string(m_sp.online ? "YouTube Music" : "Downloads") : m_sp.artist;
     textMid(r, m_fBody, fit(m_fBody, from, w - 36.f, 0.9f), player.x + 18.f, player.y + 50.f, kMuted.withAlpha(0.8f * a), 0.9f);
     const bool playing = spot ? m_sp.playing : m_settings.music && !m_audio.paused();
     const char* buttons[kQPlayerButtons] = {"prev", playing ? "pause" : "play", "next", "repeat", "shuffle", "playlist"};
@@ -15338,7 +18663,7 @@ void CardsActivity::drawQuick(nxui::Renderer& r) {
         icon(r, buttons[i], c.x, c.y, i == 1 ? 24.f : 22.f, i == 1 ? nxui::Color(0.f, 0.f, 0.f, a) : kWhite.withAlpha(a));
     }
     const float length = spot ? m_sp.durationMs / 1000.f : m_audio.duration();
-    const float songAt = spot ? spotifyPos() : m_audio.position();
+    const float songAt = yt ? switubePos() : sp ? spotifyPos() : m_audio.position();
     if (length > 0.f && (spot || m_settings.music)) {
         const float done = clamp01(songAt / length);
         const float by = player.y + kQPlayerH - 18.f;
@@ -15353,7 +18678,7 @@ void CardsActivity::drawQuick(nxui::Renderer& r) {
     // Music, Sound Effects, Brightness: a label, the value, a bar to slide.
     struct Slider { const char* name; const char* glyph; int value; };
     const Slider sliders[3] = {
-        {"Music", "music", m_settings.musicVolume},
+        {"Music", "music", spot ? m_sp.volume : m_settings.musicVolume},
         {"Sound Effects", "speaker", m_settings.soundVolume},
         {"Brightness", "sun", m_quick.brightness < 0.f ? -1 : static_cast<int>(std::lround(m_quick.brightness * 100.f))},
     };
@@ -15431,29 +18756,54 @@ void CardsActivity::drawSheet(nxui::Renderer& r) {
     const float a = easeOut(m_sheetIn);
     r.drawRect({0.f, 0.f, 1280.f, 720.f}, nxui::Color(0.f, 0.f, 0.f, 0.45f * a));
     const nxui::Rect sheet = scaled(kSheet, 0.95f + 0.05f * a);
-    frost(r, sheet, 34.f, nxui::Color(0.08f, 0.09f, 0.13f, 0.86f * a));
-    r.drawRoundedRectOutline(sheet, nxui::Color(1.f, 1.f, 1.f, 0.16f * a), 34.f, 1.5f);
-    r.drawGradientRect({sheet.x + 2.f, sheet.y + 2.f, sheet.width - 4.f, 80.f}, nxui::Color(1.f, 1.f, 1.f, 0.05f * a),
-                       nxui::Color(1.f, 1.f, 1.f, 0.f));
+    // Material 3: solid round surfaces; what's chosen in the game's colour, a ring along its shape.
+    const bool md = m3();
+    const float spin = md && m_settings.motion ? m_decoTime * 0.25f : 0.f;
+    const nxui::Color ink = md ? m_m3.onSurface : kWhite;
+    if (md) {
+        softSurface(r, sheet, 44.f, m_m3.surface, 0.98f * a);
+    } else {
+        frost(r, sheet, 34.f, nxui::Color(0.08f, 0.09f, 0.13f, 0.86f * a));
+        r.drawRoundedRectOutline(sheet, nxui::Color(1.f, 1.f, 1.f, 0.16f * a), 34.f, 1.5f);
+        r.drawGradientRect({sheet.x + 2.f, sheet.y + 2.f, sheet.width - 4.f, 80.f}, nxui::Color(1.f, 1.f, 1.f, 0.05f * a),
+                           nxui::Color(1.f, 1.f, 1.f, 0.f));
+    }
     const float dy = sheet.y - kSheet.y, hy = kSheet.y + 46.f + dy;
-    icon(r, "gear", kSecX + 20.f, hy, 32.f, kWhite.withAlpha(a));
-    textMid(r, m_fTitle, "Settings", kSecX + 46.f, hy, kWhite.withAlpha(a));
+    if (md) {
+        drawBumpy(r, kSecX + 20.f, hy, 22.f, 9, 0.08f, m_m3.primaryC.withAlpha(a), spin);
+        icon(r, "gear", kSecX + 20.f, hy, 24.f, m_m3.onPrimaryC.withAlpha(a));
+    } else {
+        icon(r, "gear", kSecX + 20.f, hy, 32.f, kWhite.withAlpha(a));
+    }
+    textMid(r, m_fTitle, "Settings", kSecX + (md ? 52.f : 46.f), hy, ink.withAlpha(a));
     // Where you are: the section's tile and name over its rows.
     const Section& here = m_sheet[(size_t)m_sheetSec];
     const nxui::Rect hereTile{kRowsX, hy - 19.f, 38.f, 38.f};
-    r.drawRoundedRect(hereTile, sectionTint(here.icon).withAlpha(a), 11.f);
-    icon(r, here.icon, hereTile.x + 19.f, hy, 22.f, kWhite.withAlpha(a));
-    textMid(r, m_fLabel, here.name, hereTile.x + 52.f, hy, kWhite.withAlpha(a));
+    if (md) drawBumpy(r, hereTile.x + 19.f, hy, 20.f, 8, 0.09f, m_m3.primaryC.withAlpha(a), spin);
+    else r.drawRoundedRect(hereTile, sectionTint(here.icon).withAlpha(a), 11.f);
+    icon(r, here.icon, hereTile.x + 19.f, hy, 22.f, (md ? m_m3.onPrimaryC : kWhite).withAlpha(a));
+    textMid(r, m_fLabel, here.name, hereTile.x + 52.f, hy, ink.withAlpha(a));
 
     // Sections: a darker column, each one's icon on a tile of its colour.
     const float ring = 0.8f + 0.2f * std::sin(m_decoTime * 5.f);
     const float colTop = kSheetTop - 10.f + dy;
     r.drawRoundedRect({kSecX - 10.f, colTop, kSecW + 20.f, sheet.y + sheet.height - 12.f - colTop},
-                      nxui::Color(0.f, 0.f, 0.f, 0.14f * a), 22.f);
+                      md ? m_m3.surfaceC.withAlpha(a) : nxui::Color(0.f, 0.f, 0.f, 0.14f * a), md ? 28.f : 22.f);
     const float h = secH(m_sheet.size());
     for (size_t i = 0; i < m_sheet.size(); ++i) {
         const nxui::Rect row{kSecX, kSheetTop + h * static_cast<float>(i) + dy, kSecW, h - 8.f};
         const bool on = static_cast<int>(i) == m_sheetSec;
+        if (md) { // a pill in the game's colour; its icon and name on it
+            const float cy = row.y + row.height * 0.5f;
+            if (on) {
+                if (soft()) softSurface(r, row, row.height * 0.5f, m_m3.surface, a, true);
+                else r.drawRoundedRect(row, m_m3.primaryC.withAlpha(a), row.height * 0.5f);
+                if (!m_sheetOnRows) ringRect(r, row, row.height * 0.5f, m_m3.primary.withAlpha(ring * a));
+            }
+            icon(r, m_sheet[i].icon, row.x + 26.f, cy, 22.f, (on ? (soft() ? m_m3.primary : m_m3.onPrimaryC) : m_m3.onSurfaceVar).withAlpha(a));
+            textMid(r, m_fPill, m_sheet[i].name, row.x + 50.f, cy, (on ? (soft() ? m_m3.primary : m_m3.onPrimaryC) : m_m3.onSurface).withAlpha(a));
+            continue;
+        }
         if (on) {
             r.drawRoundedRect(row, nxui::Color(1.f, 1.f, 1.f, (m_sheetOnRows ? 0.10f : 0.16f) * a), 14.f);
             if (!m_sheetOnRows) r.drawRoundedRectOutline(row, accent(ring * a), 14.f, 2.f);
@@ -15470,7 +18820,7 @@ void CardsActivity::drawSheet(nxui::Renderer& r) {
     const float visible = kRowsBottom - kSheetTop;
     const float want = std::clamp(sheetRowY(rows, (size_t)m_sheetRow) - visible * 0.5f + kRowH * 0.5f, 0.f,
                                   std::max(0.f, sheetRowY(rows, rows.size()) - visible));
-    m_sheetScroll += (want - m_sheetScroll) * (m_settings.motion ? 0.25f : 1.f);
+    if (!m_sheetFree) m_sheetScroll += (want - m_sheetScroll) * (m_settings.motion ? 0.25f : 1.f);
     const float ra = a * easeOut(m_sheetRowsIn), slide = 24.f * (1.f - easeOut(m_sheetRowsIn));
     r.pushClipRect({kRowsX - 8.f, kSheetTop + dy - 4.f, kRowsW + 16.f, visible + 8.f});
     // Grouped lists: a glass block behind each group's rows, its heading over it, hairlines between them.
@@ -15483,8 +18833,12 @@ void CardsActivity::drawSheet(nxui::Renderer& r) {
         while (end < rows.size() && rows[end].kind != MenuItem::Header) ++end;
         const float top = sheetRowY(rows, i);
         const nxui::Rect group{kRowsX + slide, kSheetTop + top - m_sheetScroll + dy, kRowsW, sheetRowY(rows, end) - top - 8.f};
-        r.drawRoundedRect(group, nxui::Color(1.f, 1.f, 1.f, 0.05f * ra), 18.f);
-        r.drawRoundedRectOutline(group, nxui::Color(1.f, 1.f, 1.f, 0.07f * ra), 18.f, 1.f);
+        if (md) {
+            softSurface(r, group, 24.f, m_m3.surfaceC, ra);
+        } else {
+            r.drawRoundedRect(group, nxui::Color(1.f, 1.f, 1.f, 0.05f * ra), 18.f);
+            r.drawRoundedRectOutline(group, nxui::Color(1.f, 1.f, 1.f, 0.07f * ra), 18.f, 1.f);
+        }
         i = end;
     }
     for (size_t i = 0; i < rows.size(); ++i) {
@@ -15492,18 +18846,121 @@ void CardsActivity::drawSheet(nxui::Renderer& r) {
         const nxui::Rect row{kRowsX + slide, kSheetTop + sheetRowY(rows, i) - m_sheetScroll + dy, kRowsW, (isHeading ? kHeadH : kRowH) - 8.f};
         if (row.y > kRowsBottom + dy || row.y + row.height < kSheetTop + dy) continue;
         if (isHeading) {
-            textMid(r, m_fBody, rows[i].label, row.x + 18.f, row.y + row.height * 0.5f + 8.f, kMuted.withAlpha(ra), 0.9f);
+            textMid(r, m_fBody, rows[i].label, row.x + 18.f, row.y + row.height * 0.5f + 8.f,
+                    (md ? m_m3.primary : kMuted).withAlpha(ra), 0.9f);
             continue;
         }
         const int at = static_cast<int>(i);
         const bool chosen = m_sheetOnRows && at == m_sheetRow;
         if (i + 1 < rows.size() && rows[i + 1].kind != MenuItem::Header && !chosen && !(m_sheetOnRows && at + 1 == m_sheetRow))
-            r.drawRect({row.x + 18.f, row.y + row.height + 3.5f, row.width - 36.f, 1.f}, nxui::Color(1.f, 1.f, 1.f, 0.08f * ra));
+            r.drawRect({row.x + 18.f, row.y + row.height + 3.5f, row.width - 36.f, 1.f},
+                       md ? m_m3.outline.withAlpha(0.3f * ra) : nxui::Color(1.f, 1.f, 1.f, 0.08f * ra));
         drawRow(r, rows[i], row, chosen, ra, true);
     }
     r.popClipRect();
     drawHints(r, kRowsX + kRowsW, (kRowsBottom + kSheet.y + kSheet.height) * 0.5f + dy,
               {{"A", "Choose"}, {"< >", "Change"}, {"L R", "Section"}, {"B", "Back"}}, a);
+}
+
+// ---- Grid view: every card of the page, seven across; L / R through the pages, A plays it.
+namespace {
+constexpr int kPageGridCols = 7;
+constexpr float kPageGridX = 64.f, kPageGridW = 1152.f, kPageGridTop = 118.f, kPageGridGap = 20.f;
+constexpr float kPageGridTileW = (kPageGridW - kPageGridGap * (kPageGridCols - 1)) / kPageGridCols, kPageGridTileH = kPageGridTileW * 1.4f;
+constexpr float kPageGridPitch = kPageGridTileH + 46.f;
+} // namespace
+
+void CardsActivity::updatePageGrid() {
+    auto& in = app().input();
+    using B = nxui::Button;
+    m_pageGridIn = std::min(1.f, m_pageGridIn + 0.08f);
+    if (in.isDown(B::B)) {
+        m_pageGridOpen = false;
+        m_audio.play("hide_modal");
+        return;
+    }
+    if (in.isDown(B::L) || in.isDown(B::R) || in.isDown(B::ZL) || in.isDown(B::ZR)) {
+        switchPage(in.isDown(B::R) || in.isDown(B::ZR) ? 1 : -1);
+        m_pageGridScroll = 0.f;
+        m_audio.play("tab_transition");
+        return;
+    }
+    const int n = static_cast<int>(games().size());
+    if (in.isDown(B::A) && n) {
+        m_pageGridOpen = false;
+        play();
+        return;
+    }
+    int next = sel();
+    if (in.isDown(B::DLeft) || in.isDown(B::LStickL)) next -= 1;
+    if (in.isDown(B::DRight) || in.isDown(B::LStickR)) next += 1;
+    if ((in.isDown(B::DUp) || in.isDown(B::LStickU)) && next >= kPageGridCols) next -= kPageGridCols;
+    if (in.isDown(B::DDown) || in.isDown(B::LStickD)) next = std::min(next + kPageGridCols, n - 1);
+    if (n && next != sel()) select(std::clamp(next, 0, n - 1));
+    // The chosen row kept in view (the one before it showing a little).
+    const float want = std::max(0.f, static_cast<float>(sel() / kPageGridCols) * kPageGridPitch - kPageGridPitch * 0.55f);
+    m_pageGridScroll += (want - m_pageGridScroll) * (m_settings.motion ? 0.25f : 1.f);
+}
+
+void CardsActivity::drawPageGrid(nxui::Renderer& r) {
+    if (!m_pageGridOpen) return;
+    const float a = easeOut(m_pageGridIn);
+    const bool md = m3();
+    const nxui::Color ink = md ? m_m3.onSurface : kWhite, quiet = md ? m_m3.onSurfaceVar : kMuted;
+    frost(r, {0.f, 0.f, 1280.f, 720.f}, 0.f, md ? m_m3.surface.withAlpha(0.9f * a) : nxui::Color(0.05f, 0.07f, 0.13f, 0.82f * a));
+    const float dy = 16.f * (1.f - a);
+    // The page's name and how many, then the pages as tabs.
+    const auto& page = games();
+    const std::string title = pageName(m_page);
+    textMid(r, m_fTitle, title, kPageGridX, 62.f + dy, ink.withAlpha(a));
+    textMid(r, m_fBody, std::to_string(page.size()), kPageGridX + measured(m_fTitle, title).x + 14.f, 66.f + dy, quiet.withAlpha(a));
+    std::vector<int> tabs;
+    for (int p : m_settings.pageOrder)
+        if (!pageHidden(p)) tabs.push_back(p);
+    float tx = kPageGridX + kPageGridW;
+    for (auto it = tabs.rbegin(); it != tabs.rend(); ++it) {
+        const std::string name = pageName(*it);
+        const float w = measured(m_fPill, name).x + 40.f;
+        tx -= w;
+        const nxui::Rect pill{tx, 40.f + dy, w, 44.f};
+        const bool on = *it == m_page;
+        if (on) r.drawRoundedRect(pill, (md ? m_m3.primary : kWhite).withAlpha(a), 22.f);
+        else r.drawRoundedRect(pill, (md ? m_m3.surfaceHigh : nxui::Color(1.f, 1.f, 1.f, 0.08f)).withAlpha(a), 22.f);
+        textMid(r, m_fPill, name, tx + 20.f, pill.y + 22.f,
+                (on ? (md ? m_m3.onPrimary : nxui::Color(0.07f, 0.07f, 0.09f, 1.f)) : ink).withAlpha(a));
+        tx -= 8.f;
+    }
+    if (!tabs.empty()) textMid(r, m_fBody, "L R", tx - 34.f, 62.f + dy, quiet.withAlpha(0.7f * a), 0.85f);
+    // The cards.
+    r.pushClipRect({0.f, kPageGridTop - 14.f, 1280.f, 720.f - kPageGridTop - 50.f});
+    const float ring = 0.85f + 0.15f * std::sin(m_decoTime * 4.f);
+    for (int i = 0; i < static_cast<int>(page.size()); ++i) {
+        const float y = kPageGridTop + static_cast<float>(i / kPageGridCols) * kPageGridPitch - m_pageGridScroll + dy;
+        if (y > 720.f || y + kPageGridPitch < kPageGridTop - 14.f) continue;
+        const Game& g = page[(size_t)i];
+        const nxui::Rect card{kPageGridX + static_cast<float>(i % kPageGridCols) * (kPageGridTileW + kPageGridGap), y, kPageGridTileW, kPageGridTileH};
+        const float radius = 18.f;
+        const auto art = m_art.find(g.id);
+        const auto th = m_thumbs.find(g.id);
+        const bool full = art != m_art.end() && art->second.card && art->second.card->valid();
+        const nxui::Texture* tex = full ? art->second.card.get() : th != m_thumbs.end() && th->second.tex ? th->second.tex.get() : nullptr;
+        const bool box = full ? art->second.kind == ArtKind::Box : th != m_thumbs.end() && th->second.kind == ArtKind::Box;
+        if (tex) drawCover(r, tex, card, radius, kWhite.withAlpha(a), box ? 0.125f : 0.f, 0.f);
+        else {
+            r.drawRoundedRect(card, nxui::Color(0.28f, 0.31f, 0.40f, 0.85f * a), radius);
+            const std::string name = fit(m_fBody, g.name, card.width - 16.f, 0.8f);
+            textMid(r, m_fBody, name, card.x + (card.width - measured(m_fBody, name).x * 0.8f) * 0.5f, card.y + card.height * 0.5f,
+                    kMuted.withAlpha(a), 0.8f);
+        }
+        const bool chosen = i == sel();
+        if (chosen) cardRing(r, card, accent(ring * a), md);
+        const std::string name = fit(m_fBody, g.name, card.width, 0.8f);
+        textMid(r, m_fBody, name, card.x + (card.width - measured(m_fBody, name).x * 0.8f) * 0.5f, card.y + card.height + 18.f,
+                (chosen ? ink : quiet).withAlpha(a), 0.8f);
+    }
+    r.popClipRect();
+    if (page.empty()) textMid(r, m_fBody, tr("Nothing on this page yet"), kPageGridX, 200.f + dy, quiet.withAlpha(a));
+    drawHints(r, kPageGridX + kPageGridW, 690.f, {{"A", "Play"}, {"L R", "Pages"}, {"B", "Back"}}, a);
 }
 
 void CardsActivity::openPagePicker() {

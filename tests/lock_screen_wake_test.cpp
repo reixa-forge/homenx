@@ -43,21 +43,21 @@ int main() {
     assert(mkdtemp(temporary));
     fs::current_path(temporary);
     fs::create_directories("sdmc:/config/CardsNX");
-    fs::create_directories("sdmc:/config/SwitchU");
-    std::ofstream("sdmc:/config/SwitchU/frontend.txt") << "cards\n";
+    fs::create_directories("sdmc:/config/CardsNX");
+    std::ofstream("sdmc:/config/CardsNX/frontend.txt") << "cards\n";
     std::ofstream("sdmc:/config/CardsNX/settings.json") << R"({"lockScreen":true})";
     assert(enabled());
     std::ofstream("sdmc:/config/CardsNX/settings.json") << R"({"lockScreen":false})";
     assert(!enabled());
-    std::ofstream("sdmc:/config/SwitchU/lock_screen") << '1';
+    std::ofstream("sdmc:/config/CardsNX/lock_screen") << '1';
     assert(!enabled()); // another frontend's flag does not enable CardsNX
     std::ofstream("sdmc:/config/CardsNX/settings.json") << "invalid JSON";
     assert(!enabled());
     std::ofstream("sdmc:/config/CardsNX/settings.json") << R"({"lockScreen":"false"})";
     assert(!enabled());
-    std::ofstream("sdmc:/config/SwitchU/frontend.txt") << "homenx\n";
+    std::ofstream("sdmc:/config/CardsNX/frontend.txt") << "homenx\n";
     assert(enabled());
-    fs::remove("sdmc:/config/SwitchU/lock_screen");
+    fs::remove("sdmc:/config/CardsNX/lock_screen");
     assert(!enabled());
     fs::current_path(original);
     fs::remove_all(temporary);

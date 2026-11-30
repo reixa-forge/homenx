@@ -9,6 +9,7 @@
 #include <switchu/file_log.hpp>
 #include <switchu/sd_commit.hpp>
 #include <switch.h>
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -38,23 +39,72 @@ float seconds() {
     return static_cast<float>(armTicksToNs(armGetSystemTick()) / 1'000'000ULL) / 1000.f;
 }
 
-// Deep navy with slow drifting glows: soft circles in a few alpha layers.
-void drawBackdrop(nxui::Renderer& r) {
-    r.drawGradientRect({0.f, 0.f, 1280.f, 720.f}, nxui::Color(0.035f, 0.045f, 0.085f, 1.f),
-                       nxui::Color(0.06f, 0.09f, 0.17f, 1.f));
-    const float t = seconds();
-    struct Blob { float x, y, r, sx, sy, phase; nxui::Color c; };
-    const Blob blobs[] = {
-        {1080.f, 120.f, 260.f, 60.f, 40.f, 0.f, {0.20f, 0.45f, 1.f, 1.f}},
-        {180.f, 620.f, 300.f, 70.f, 30.f, 2.1f, {0.15f, 0.85f, 0.70f, 1.f}},
-        {700.f, 760.f, 240.f, 90.f, 20.f, 4.2f, {0.55f, 0.35f, 1.f, 1.f}},
-    };
-    for (const Blob& b : blobs) {
-        const nxui::Vec2 c{b.x + std::sin(t * 0.13f + b.phase) * b.sx, b.y + std::cos(t * 0.11f + b.phase) * b.sy};
-        for (int i = 0; i < 5; ++i)
-            r.drawCircle(c, b.r * (1.f - i * 0.16f), b.c.withAlpha(0.022f), 64);
-    }
+// NXToggle's look: CardsNX's Soft style. One dark surface; what's raised has a dark shadow below
+// right and a light one above left, what's chosen is pressed in, the soft blue is what's on.
+const nxui::Color kFace(0.118f, 0.129f, 0.161f, 1.f);        // #1e2129
+const nxui::Color kShadowDark(0.071f, 0.078f, 0.098f, 1.f);  // #121419
+const nxui::Color kShadowLight(0.165f, 0.180f, 0.224f, 1.f); // #2a2e39
+const nxui::Color kBlue(0.557f, 0.651f, 1.f, 1.f);           // #8ea6ff
+const nxui::Color kBlueDeep(0.290f, 0.420f, 0.957f, 1.f);    // #4a6bf4
+const nxui::Color kText(0.902f, 0.914f, 0.949f, 1.f);        // #e6e9f2
+const nxui::Color kMuted(0.604f, 0.631f, 0.702f, 1.f);       // #9aa1b3
+const nxui::Color kRed(1.f, 0.42f, 0.506f, 1.f);             // #ff6b81
+const nxui::Color kAmber(1.f, 0.72f, 0.36f, 1.f);
+
+nxui::Color mixed(const nxui::Color& a, const nxui::Color& b, float t) {
+    return {a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, a.a + (b.a - a.a) * t};
 }
+
+// Raised: a few wider, fainter shadow layers each way (soft), then the face.
+void softRaised(nxui::Renderer& r, const nxui::Rect& b, float radius, float a = 1.f, const nxui::Color& face = kFace) {
+    for (int k = 4; k >= 1; --k) {
+        const float s = 2.5f * static_cast<float>(k), o = 4.f + static_cast<float>(k);
+        r.drawRoundedRect({b.x + o - s, b.y + o - s, b.width + 2.f * s, b.height + 2.f * s}, kShadowDark.withAlpha(0.2f * a), radius + s);
+        r.drawRoundedRect({b.x - o - s, b.y - o - s, b.width + 2.f * s, b.height + 2.f * s}, kShadowLight.withAlpha(0.12f * a), radius + s);
+    }
+    r.drawRoundedRect(b, face.withAlpha(face.a * a), radius);
+}
+
+// Pressed in: dark along the top-left inside edge, light along the bottom-right.
+void softPressed(nxui::Renderer& r, const nxui::Rect& b, float radius, float a = 1.f) {
+    r.drawRoundedRect(b, kShadowLight.withAlpha(a), radius);
+    r.drawRoundedRect({b.x, b.y, b.width - 2.f, b.height - 2.f}, kShadowDark.withAlpha(a), radius);
+    r.drawRoundedRect({b.x + 4.f, b.y + 4.f, b.width - 5.f, b.height - 5.f}, mixed(kFace, kShadowDark, 0.25f).withAlpha(a),
+                      std::max(0.f, radius - 2.f));
+}
+
+// The one surface, a little lighter towards the top right.
+void drawBackdrop(nxui::Renderer& r) {
+    r.drawRect({0.f, 0.f, 1280.f, 720.f}, kFace);
+    for (int i = 0; i < 6; ++i)
+        r.drawCircle({1060.f, -40.f}, 520.f - 70.f * static_cast<float>(i), nxui::Color(1.f, 1.f, 1.f, 0.006f), 64);
+}
+
+// A button in that look: filled with the blue (lighter towards the top), or raised plain, or
+// nothing at all (a look tile: drawDecor draws it under the button).
+class SoftButton final : public ActionButton {
+public:
+    explicit SoftButton(int kind) : m_kind(kind) {}
+
+protected:
+    void onRender(nxui::Renderer& r) override {
+        if (m_kind == 2) return;
+        const float a = opacity(), radius = cornerRadius();
+        if (m_kind == 1) {
+            softRaised(r, m_rect, radius, a);
+            return;
+        }
+        softRaised(r, m_rect, radius, a, kBlueDeep);
+        for (int band = 1; band <= 6; ++band) { // (bands, more of them at the top: a gradient)
+            r.pushClipRect({m_rect.x, m_rect.y, m_rect.width, m_rect.height * static_cast<float>(band) / 6.f});
+            r.drawRoundedRect(m_rect, nxui::Color(0.55f, 0.65f, 1.f, 0.07f * a), radius);
+            r.popClipRect();
+        }
+    }
+
+private:
+    int m_kind;
+};
 
 // An arc drawn as short thick segments with round ends (angles in degrees, 0 = up, clockwise).
 void drawArc(nxui::Renderer& r, nxui::Vec2 c, float radius, float from, float to, float width,
@@ -71,56 +121,101 @@ void drawArc(nxui::Renderer& r, nxui::Vec2 c, float radius, float from, float to
     r.drawCircle(b, width * 0.5f, color, 16);
 }
 
-std::string tr(const char* key, const char* fallback) {
-    return nxui::I18n::instance().tr(key, fallback);
-}
-
-// HOME's look, read by the menu when it starts: "cards" = CardsNX's card row.
-constexpr const char* kHomeStyle = "sdmc:/config/SwitchU/frontend.txt";
-
-// "HomeNX" in a line about turning HOME on or off, as "CardsNX" when that's the look.
-std::string named(std::string s, bool cards) {
+// "HomeNX" in a line about turning HOME on or off, as "CardsNX": NXToggle is CardsNX's now.
+std::string named(std::string s, bool cards = true) {
     if (!cards) return s;
     for (size_t at = s.find("HomeNX"); at != std::string::npos; at = s.find("HomeNX", at + 7))
         s.replace(at, 6, "CardsNX");
     return s;
 }
 
-bool cardsStyle() {
-    std::string line;
-    std::ifstream in(kHomeStyle);
-    std::getline(in, line);
-    return line.rfind("cards", 0) == 0;
+std::string tr(const char* key, const char* fallback) {
+    return named(nxui::I18n::instance().tr(key, fallback));
 }
 
+// HOME's look, read by the menu when it starts: "cards" = CardsNX's card row.
+constexpr const char* kHomeStyle = "sdmc:/config/CardsNX/frontend.txt";
+
+// CardsNX is HOME (the menu reads this when it starts): written when it's turned on or installed.
+void useCardsAsHome() {
+    std::string line;
+    {
+        std::ifstream in(kHomeStyle);
+        std::getline(in, line);
+    }
+    if (line.rfind("cards", 0) == 0) return;
+    std::error_code ec;
+    std::filesystem::create_directories("sdmc:/config/CardsNX", ec);
+    std::ofstream out(kHomeStyle, std::ios::trunc);
+    out << "cards\n";
+}
+
+// CardsNX's look, in its own settings: "style" 0..3, "layout" 0..1. It reads them when HOME starts.
+constexpr const char* kCardsSettings = "sdmc:/config/CardsNX/settings.json";
+const char* const kStyleNames[] = {"Default", "Material 3", "Soft", "Snow"};
+
+nlohmann::json cardsSettings() {
+    std::ifstream in(kCardsSettings);
+    nlohmann::json j = in ? nlohmann::json::parse(in, nullptr, false) : nlohmann::json();
+    return j.is_object() ? j : nlohmann::json::object();
+}
+
+int lookValue(const nlohmann::json& j, const char* key, int most) {
+    const auto it = j.find(key);
+    return it != j.end() && it->is_number_integer() ? std::clamp(it->get<int>(), 0, most) : 0;
+}
+
+bool writeLook(int style, int layout) {
+    nlohmann::json j = cardsSettings(); // (everything else in it stays as it is)
+    j["style"] = style;
+    j["layout"] = layout;
+    std::error_code ec;
+    std::filesystem::create_directories("sdmc:/config/CardsNX", ec);
+    const std::string temp = std::string(kCardsSettings) + ".tmp";
+    {
+        std::ofstream out(temp, std::ios::trunc);
+        out << j.dump(2);
+        if (!out) return false;
+    }
+    std::remove(kCardsSettings); // (renaming over a file fails on the SD card)
+    return std::rename(temp.c_str(), kCardsSettings) == 0;
+}
 } // namespace
 
 ManagerActivity::ButtonView ManagerActivity::createButton(
         const nxui::Rect& rect, const std::string& text,
-        std::function<void()> action) {
+        std::function<void()> action, int kind) {
     ButtonView view;
-    view.button = std::make_shared<ActionButton>();
+    view.button = std::make_shared<SoftButton>(kind);
     view.button->setRect(rect);
     view.button->setTheme(&m_theme);
-    view.button->setCornerRadius(18.f);
+    view.button->setCornerRadius(kind == 2 ? 22.f : rect.height * 0.5f); // (pills; the focus ring follows it)
     view.button->setFocusable(true);
     view.button->setAccessibilityRole("button");
     view.button->setAccessibilityLabel(text);
     view.button->setOnActivate(std::move(action));
-
     view.label = std::make_shared<nxui::Label>(text);
     view.label->setFont(&m_bodyFont);
     view.label->setScale(0.86f);
-    view.label->setTextColor(m_theme.textPrimary);
+    view.label->setTextColor(kind == 0 ? nxui::Color(1.f, 1.f, 1.f, 1.f) : kText);
     view.label->setHAlign(nxui::Label::HAlign::Center);
     view.label->setVAlign(nxui::Label::VAlign::Center);
     view.label->setSize(std::max(0.f, rect.width - 28.f),
                         std::max(0.f, rect.height - 18.f));
     view.label->setShrink(0.f);
+    view.label->setVisible(kind != 2);
     view.button->addChild(view.label);
     view.button->layout();
     rootBox().addChild(view.button);
     return view;
+}
+
+// The focus ring sits a little out from the button, in its own shape.
+float ManagerActivity::focusRadius(const nxui::Widget* w) const {
+    for (const ButtonView* v : {&m_toggleButton, &m_updateButton, &m_rebootButton, &m_laterButton, &m_lookButtons[0],
+                                &m_lookButtons[1], &m_lookButtons[2], &m_lookButtons[3], &m_lookButtons[4], &m_lookButtons[5]})
+        if (v->button && v->button.get() == w) return v->button->cornerRadius() + 6.f;
+    return 20.f;
 }
 
 bool ManagerActivity::onCreate() {
@@ -134,117 +229,107 @@ bool ManagerActivity::onCreate() {
         return false;
     }
 
+    // The Soft look's colours for the dialogs and the rest.
+    m_theme.panelBase = kFace;
+    m_theme.panelBorder = kShadowLight;
+    m_theme.panelHighlight = kShadowLight;
+    m_theme.textPrimary = kText;
+    m_theme.textSecondary = kMuted;
+    m_theme.cursorNormal = kBlue;
+    m_theme.cursorGlow = kBlue;
     m_backdrop = std::make_shared<Painter>(drawBackdrop);
     rootBox().addChild(m_backdrop);
     m_appIcon.loadFromFile(app().gpu(), renderer, "romfs:/icon.jpg", 256);
-
-    // Three glass cards: the on/off state (left), updates and how it works (right).
-    auto card = [this](const nxui::Rect& r) {
-        auto panel = std::make_shared<nxui::GlassPanel>();
-        panel->setRect(r);
-        panel->setCornerRadius(30.f);
-        panel->setBaseColor(m_theme.panelBase.withAlpha(0.9f));
-        panel->setBorderColor(m_theme.panelBorder.withAlpha(0.5f));
-        panel->setHighlightColor(m_theme.panelHighlight.withAlpha(0.12f));
-        panel->setBorderWidth(1.5f);
-        panel->setLiquidGlassEnabled(true);
-        panel->setPanelOpacity(0.96f);
-        rootBox().addChild(panel);
-        return panel;
-    };
-    m_heroCard = card({72.f, 150.f, 540.f, 478.f});
-    m_updateCard = card({644.f, 150.f, 564.f, 232.f});
-    m_infoCard = card({644.f, 400.f, 564.f, 228.f});
-
+    // The three cards (the on/off state on the left; CardsNX's look and the updates on the right),
+    // the power button, the look tiles and the icons are drawn by drawDecor.
     m_decor = std::make_shared<Painter>([this](nxui::Renderer& r) { drawDecor(r); });
     rootBox().addChild(m_decor);
-
     m_titleLabel = std::make_shared<nxui::Label>(tr("manager.title", "NXToggle"));
     m_titleLabel->setFont(&m_titleFont);
-    m_titleLabel->setTextColor(m_theme.textPrimary);
+    m_titleLabel->setScale(1.2f);
+    m_titleLabel->setTextColor(kText);
     m_titleLabel->setHAlign(nxui::Label::HAlign::Left);
     m_titleLabel->setVAlign(nxui::Label::VAlign::Center);
-    m_titleLabel->setRect({156.f, 50.f, 640.f, 44.f});
+    m_titleLabel->setRect({152.f, 34.f, 640.f, 50.f});
     rootBox().addChild(m_titleLabel);
-
     m_subtitleLabel = std::make_shared<nxui::Label>(
-        tr("manager.subtitle2", "Turn HOME on or off, pick HomeNX or CardsNX as HOME, and keep them up to date."));
+        tr("manager.subtitle3", "Turn CardsNX on or off, change its look, and keep it up to date."));
     m_subtitleLabel->setFont(&m_smallFont);
-    m_subtitleLabel->setScale(0.86f);
-    m_subtitleLabel->setTextColor(m_theme.textSecondary);
+    m_subtitleLabel->setScale(0.92f);
+    m_subtitleLabel->setTextColor(kMuted);
     m_subtitleLabel->setHAlign(nxui::Label::HAlign::Left);
     m_subtitleLabel->setVAlign(nxui::Label::VAlign::Center);
-    m_subtitleLabel->setRect({158.f, 92.f, 760.f, 28.f});
+    m_subtitleLabel->setRect({154.f, 82.f, 760.f, 26.f});
     rootBox().addChild(m_subtitleLabel);
-
-    // Under the power ring: the state, what it means, and any warning.
+    // Under the power button: the state, what it means, and any warning.
     m_statusLabel = std::make_shared<nxui::Label>();
     m_statusLabel->setFont(&m_titleFont);
-    m_statusLabel->setScale(0.86f);
     m_statusLabel->setHAlign(nxui::Label::HAlign::Center);
     m_statusLabel->setVAlign(nxui::Label::VAlign::Center);
-    m_statusLabel->setRect({92.f, 404.f, 500.f, 40.f});
+    m_statusLabel->setTextColor(kText);
+    m_statusLabel->setRect({104.f, 408.f, 460.f, 44.f});
     rootBox().addChild(m_statusLabel);
-
     m_detailLabel = std::make_shared<nxui::Label>();
     m_detailLabel->setFont(&m_smallFont);
-    m_detailLabel->setScale(0.82f);
+    m_detailLabel->setScale(0.92f);
     m_detailLabel->setMultiline(true);
     m_detailLabel->setLineSpacing(1.18f);
-    m_detailLabel->setTextColor(m_theme.textSecondary);
+    m_detailLabel->setTextColor(kMuted);
     m_detailLabel->setHAlign(nxui::Label::HAlign::Center);
     m_detailLabel->setVAlign(nxui::Label::VAlign::Center);
-    m_detailLabel->setRect({112.f, 446.f, 460.f, 50.f});
+    m_detailLabel->setRect({94.f, 448.f, 460.f, 44.f});
     rootBox().addChild(m_detailLabel);
-
     m_noticeLabel = std::make_shared<nxui::Label>();
     m_noticeLabel->setFont(&m_smallFont);
-    m_noticeLabel->setScale(0.82f);
+    m_noticeLabel->setScale(0.86f);
     m_noticeLabel->setMultiline(true);
-    m_noticeLabel->setTextColor(nxui::Color(1.f, 0.78f, 0.26f, 1.f));
+    m_noticeLabel->setTextColor(kAmber);
     m_noticeLabel->setHAlign(nxui::Label::HAlign::Center);
     m_noticeLabel->setVAlign(nxui::Label::VAlign::Center);
-    m_noticeLabel->setRect({112.f, 496.f, 460.f, 34.f});
+    m_noticeLabel->setRect({94.f, 494.f, 460.f, 28.f});
     rootBox().addChild(m_noticeLabel);
-
     // Updates card: what's installed / available, under its title.
     m_updateInfoLabel = std::make_shared<nxui::Label>();
     m_updateInfoLabel->setFont(&m_smallFont);
-    m_updateInfoLabel->setScale(0.86f);
+    m_updateInfoLabel->setScale(0.92f);
     m_updateInfoLabel->setMultiline(true);
-    m_updateInfoLabel->setTextColor(m_theme.textSecondary);
+    m_updateInfoLabel->setTextColor(kMuted);
     m_updateInfoLabel->setHAlign(nxui::Label::HAlign::Left);
     m_updateInfoLabel->setVAlign(nxui::Label::VAlign::Top);
-    m_updateInfoLabel->setRect({752.f, 222.f, 430.f, 56.f});
+    m_updateInfoLabel->setRect({705.f, 474.f, 480.f, 56.f});
     rootBox().addChild(m_updateInfoLabel);
-
-    m_toggleButton = createButton({142.f, 544.f, 400.f, 62.f}, "", [this]() {
+    m_toggleButton = createButton({151.f, 530.f, 347.f, 64.f}, "", [this]() {
         requestToggle();
     });
-    m_updateButton = createButton({676.f, 300.f, 500.f, 58.f}, "", [this]() {
+    m_updateButton = createButton({637.f, 560.f, 320.f, 56.f}, "", [this]() {
         requestUpdate();
     });
-    m_cardsStyle = cardsStyle();
-    m_styleButton = createButton({676.f, 540.f, 500.f, 58.f}, "", [this]() {
-        requestHomeStyle();
-    });
-    m_rebootButton = createButton({100.f, 544.f, 236.f, 62.f},
+    const nlohmann::json cards = cardsSettings();
+    m_lookStyle = lookValue(cards, "style", 3);
+    m_lookLayout = lookValue(cards, "layout", 1);
+    for (int i = 0; i < 4; ++i) // CardsNX's look: the four styles, then the two layouts
+        m_lookButtons[i] = createButton({637.f + 141.f * static_cast<float>(i), 199.f, 129.f, 105.f}, std::string(kStyleNames[i]),
+                                        [this, i]() { requestLook(i, m_lookLayout); }, 2);
+    m_lookButtons[4] = createButton({711.f, 330.f, 128.f, 42.f}, tr("manager.layout_default", "Default"),
+                                    [this]() { requestLook(m_lookStyle, 0); }, 2);
+    m_lookButtons[5] = createButton({851.f, 330.f, 108.f, 42.f}, tr("manager.layout_halo", "Halo"),
+                                    [this]() { requestLook(m_lookStyle, 1); }, 2);
+    m_rebootButton = createButton({151.f, 530.f, 168.f, 64.f},
         tr("manager.reboot_now", "Restart now"), [this]() { requestReboot(); });
-    m_laterButton = createButton({348.f, 544.f, 236.f, 62.f},
-        tr("manager.later", "Later"), [this]() { app().requestExit(); });
-
+    m_laterButton = createButton({329.f, 530.f, 168.f, 64.f},
+        tr("manager.later", "Later"), [this]() { app().requestExit(); }, 1);
     m_helpLabel = std::make_shared<nxui::Label>();
     m_helpLabel->setFont(&m_smallFont);
     m_helpLabel->setScale(0.72f);
-    m_helpLabel->setTextColor(m_theme.textSecondary.withAlpha(0.82f));
+    m_helpLabel->setTextColor(kMuted);
     m_helpLabel->setHAlign(nxui::Label::HAlign::Center);
     m_helpLabel->setVAlign(nxui::Label::VAlign::Center);
-    m_helpLabel->setRect({300.f, 652.f, 680.f, 36.f});
+    m_helpLabel->setRect({300.f, 662.f, 680.f, 36.f});
     rootBox().addChild(m_helpLabel);
 
     m_cursor = std::make_shared<SelectionCursor>();
-    m_cursor->setColor(m_theme.cursorNormal);
-    m_cursor->setBorderWidth(2.8f);
+    m_cursor->setColor(kBlue);
+    m_cursor->setBorderWidth(3.f);
     rootBox().addChild(m_cursor);
 
     m_dialog = std::make_shared<OverlayDialog>();
@@ -270,7 +355,7 @@ bool ManagerActivity::onCreate() {
 
     focusManager().onFocusChanged([this](nxui::Widget*, nxui::Widget* current) {
         if (current && m_cursor && !(m_dialog && m_dialog->isActive()))
-            m_cursor->moveTo(current->focusRect().expanded(4.f), 20.f, 0.13f);
+            m_cursor->moveTo(current->focusRect().expanded(6.f), focusRadius(current), 0.13f);
     });
 
     refreshState();
@@ -313,18 +398,19 @@ void ManagerActivity::refreshPresentation() {
     const bool runtimeEnabled = m_runtimeState == InstallationState::Enabled;
     const bool configuredEnabled = m_snapshot.state == InstallationState::Enabled;
 
+    const bool missing = m_snapshot.state == InstallationState::Missing;
     if (m_runtimeState == InstallationState::Enabled) {
-        m_statusLabel->setText(named(tr("manager.status_on", "HomeNX is on"), m_cardsStyle));
-        m_stateColor = nxui::Color(0.30f, 0.90f, 0.55f, 1.f);
-        m_statusLabel->setTextColor(m_stateColor);
+        m_statusLabel->setText(tr("manager.status_on", "HomeNX is on"));
+        m_stateColor = kBlue;
     } else if (m_runtimeState == InstallationState::Disabled) {
-        m_statusLabel->setText(named(tr("manager.status_off", "HomeNX is off"), m_cardsStyle));
-        m_stateColor = nxui::Color(0.55f, 0.6f, 0.68f, 1.f);
-        m_statusLabel->setTextColor(m_theme.textPrimary);
+        m_statusLabel->setText(tr("manager.status_off", "HomeNX is off"));
+        m_stateColor = kMuted;
+    } else if (missing) {
+        m_statusLabel->setText(tr("manager.not_installed", "CardsNX isn't installed"));
+        m_stateColor = kAmber;
     } else {
         m_statusLabel->setText(tr("manager.status_unknown", "HomeNX state unavailable"));
-        m_stateColor = nxui::Color(1.f, 0.68f, 0.34f, 1.f);
-        m_statusLabel->setTextColor(m_stateColor);
+        m_stateColor = kAmber;
     }
 
     const bool updaterBusy = m_updateState == UpdateUiState::Checking
@@ -343,28 +429,25 @@ void ManagerActivity::refreshPresentation() {
     } else if (!m_errorMessage.empty()) {
         m_detailLabel->setText(m_errorMessage);
         m_noticeLabel->setText(tr("manager.no_change", "No unrelated data was modified."));
-    } else if (m_restartRequired && m_styleChanged) {
-        m_detailLabel->setText(m_cardsStyle
-            ? tr("manager.next_boot_cards", "CardsNX will be your HOME after the restart.")
-            : tr("manager.next_boot_homenx", "HomeNX's own HOME comes back after the restart."));
+    } else if (m_restartRequired && m_lookChanged) {
+        m_detailLabel->setText(tr("manager.next_boot_look", "CardsNX's new look shows after the restart."));
         m_noticeLabel->setText(tr("manager.restart_required", "Restart required"));
     } else if (m_restartRequired) {
-        m_detailLabel->setText(named(configuredEnabled
+        m_detailLabel->setText(configuredEnabled
             ? tr("manager.next_boot_enabled", "HomeNX will be enabled after the next restart.")
-            : tr("manager.next_boot_disabled", "HomeNX will be disabled after the next restart."), m_cardsStyle));
+            : tr("manager.next_boot_disabled", "HomeNX will be disabled after the next restart."));
         m_noticeLabel->setText(tr("manager.restart_required", "Restart required"));
     } else if (m_snapshot.state == InstallationState::Conflict) {
         m_detailLabel->setText(tr("manager.conflict",
             "Both enabled and disabled override files exist. Resolve the installation manually."));
         m_noticeLabel->setText(tr("manager.operation_blocked", "Operation blocked for safety"));
-    } else if (m_snapshot.state == InstallationState::Missing) {
-        m_detailLabel->setText(tr("manager.missing",
-            "HomeNX's Atmosphere override was not found on the SD card."));
-        m_noticeLabel->setText(tr("manager.operation_blocked", "Operation blocked for safety"));
+    } else if (missing) {
+        m_detailLabel->setText(tr("manager.install_hint", "Install it on the right: NXToggle gets the newest build from GitHub."));
+        m_noticeLabel->setText("");
     } else {
-        m_detailLabel->setText(named(runtimeEnabled
+        m_detailLabel->setText(runtimeEnabled
             ? tr("manager.enabled_detail", "The HomeNX HOME menu is configured for this boot.")
-            : tr("manager.disabled_detail", "The original Nintendo HOME menu is configured for this boot."), m_cardsStyle));
+            : tr("manager.disabled_detail", "The original Nintendo HOME menu is configured for this boot."));
         m_noticeLabel->setText("");
     }
 
@@ -372,16 +455,16 @@ void ManagerActivity::refreshPresentation() {
         if (m_updateState == UpdateUiState::Available) {
             m_noticeLabel->setText(
                 tr("manager.update_available", "A new HomeNX version is available: ")
-                + m_latestRelease.version);
+                + m_latestRelease.shown());
         } else if (m_updateState == UpdateUiState::Error && !m_updateError.empty()) {
             m_noticeLabel->setText(tr("manager.update_check_failed",
                 "Update check failed. You can retry."));
         }
     }
 
-    const std::string toggleText = named(configuredEnabled
+    const std::string toggleText = configuredEnabled
         ? tr("manager.disable", "Disable HomeNX")
-        : tr("manager.enable", "Enable HomeNX"), m_cardsStyle);
+        : tr("manager.enable", "Enable HomeNX");
     m_toggleButton.label->setText(toggleText);
     m_toggleButton.button->setAccessibilityLabel(toggleText);
 
@@ -391,11 +474,12 @@ void ManagerActivity::refreshPresentation() {
             updateText = tr("manager.update_checking_button", "Checking for updates...");
             break;
         case UpdateUiState::Available:
-            updateText = tr("manager.update_to", "Update to ") + m_latestRelease.version;
+            updateText = missing ? tr("manager.install_cards", "Install CardsNX")
+                                 : tr("manager.update_to", "Update to ") + m_latestRelease.shown();
             break;
         case UpdateUiState::UpToDate:
             updateText = tr("manager.up_to_date", "Up to date")
-                + std::string(" (") + ReleaseUpdater::installedVersion() + ")";
+                + std::string(" (") + ReleaseUpdater::displayVersion() + ")";
             break;
         case UpdateUiState::Installing: {
             const int percent = std::clamp(
@@ -408,13 +492,14 @@ void ManagerActivity::refreshPresentation() {
             updateText = tr("manager.update_retry", "Retry update check");
             break;
         default:
-            updateText = tr("manager.check_updates", "Check for updates");
+            updateText = missing ? tr("manager.install_cards", "Install CardsNX") : tr("manager.check_updates", "Check for updates");
             break;
     }
     m_updateButton.label->setText(updateText);
-    std::string info = tr("manager.installed", "Installed") + std::string(": ") + ReleaseUpdater::installedVersion();
+    std::string info = missing ? tr("manager.not_on_sd", "Not on this SD card yet.")
+                               : tr("manager.installed", "Installed") + std::string(": ") + ReleaseUpdater::displayVersion();
     if (m_updateState == UpdateUiState::Available)
-        info += "\n" + tr("manager.new_version", "New") + std::string(": ") + m_latestRelease.version;
+        info += "\n" + tr("manager.new_version", "New") + std::string(": ") + m_latestRelease.shown();
     else if (m_updateState == UpdateUiState::UpToDate)
         info += "\n" + tr("manager.newest", "That's the newest one.");
     else if (m_updateState == UpdateUiState::Error)
@@ -426,11 +511,8 @@ void ManagerActivity::refreshPresentation() {
                      validState && !m_loading && !updaterBusy);
     setButtonVisible(m_updateButton, !m_restartRequired,
                      !m_loading && !updaterBusy);
-    const std::string styleText = m_cardsStyle ? tr("manager.use_homenx", "Use HomeNX's HOME")
-                                               : tr("manager.use_cards", "Use CardsNX as HOME");
-    m_styleButton.label->setText(styleText);
-    m_styleButton.button->setAccessibilityLabel(styleText);
-    setButtonVisible(m_styleButton, !m_restartRequired, !m_loading && !updaterBusy);
+    for (ButtonView& look : m_lookButtons) // (they stay while a restart waits: style and layout both, then restart)
+        setButtonVisible(look, true, !m_loading && !updaterBusy);
     setButtonVisible(m_rebootButton, m_restartRequired,
                      !m_loading && !m_rebooting && !updaterBusy);
     setButtonVisible(m_laterButton, m_restartRequired,
@@ -467,12 +549,13 @@ void ManagerActivity::startUpdateCheck() {
 
 void ManagerActivity::requestUpdate() {
     if (m_updateState != UpdateUiState::Available) {
+        m_autoInstall = m_snapshot.state == InstallationState::Missing; // (Install CardsNX: straight on once it's found)
         startUpdateCheck();
         return;
     }
     const std::string message =
         tr("manager.update_confirm_message", "Download and install HomeNX ")
-        + m_latestRelease.version
+        + m_latestRelease.shown()
         + tr("manager.update_confirm_suffix",
              " from GitHub? Your configuration and themes will be preserved.");
     m_dialog->show(
@@ -519,8 +602,8 @@ void ManagerActivity::syncUpdater() {
         && m_updateCheckFuture.wait_for(0s) == std::future_status::ready) {
         try {
             m_latestRelease = m_updateCheckFuture.get();
-            m_updateState = m_latestRelease.updateAvailable
-                ? UpdateUiState::Available : UpdateUiState::UpToDate;
+            m_updateState = m_latestRelease.updateAvailable || m_snapshot.state == InstallationState::Missing
+                ? UpdateUiState::Available : UpdateUiState::UpToDate; // (not installed: the newest is the one to install)
         } catch (const std::exception& ex) {
             m_updateError = ex.what();
             m_updateState = UpdateUiState::Error;
@@ -577,6 +660,7 @@ void ManagerActivity::syncUpdater() {
             m_updateProgressDialog->hide();
             endUpdateInputBlock();
             if (result.success) {
+                useCardsAsHome();
                 m_updateState = UpdateUiState::UpToDate;
                 m_restartRequired = true;
                 m_errorMessage.clear();
@@ -626,16 +710,15 @@ void ManagerActivity::requestToggle() {
     if (m_loading || m_restartRequired)
         return;
     const bool enable = m_snapshot.state == InstallationState::Disabled;
-    const std::string title = named(enable
+    const std::string title = enable
         ? tr("manager.confirm_enable_title", "Enable HomeNX?")
-        : tr("manager.confirm_disable_title", "Disable HomeNX?"), m_cardsStyle);
+        : tr("manager.confirm_disable_title", "Disable HomeNX?");
     const std::string message = tr("manager.confirm_toggle_message",
         "The change will take effect after a restart.");
     m_dialog->show(title, message,
         {
             {tr("manager.cancel", "Cancel"), {}, true},
-            {named(enable ? tr("manager.enable", "Enable HomeNX")
-                          : tr("manager.disable", "Disable HomeNX"), m_cardsStyle),
+            {enable ? tr("manager.enable", "Enable HomeNX") : tr("manager.disable", "Disable HomeNX"),
              [this, enable]() {
                  m_pendingTargetEnabled = enable;
                  m_loading = true;
@@ -647,41 +730,22 @@ void ManagerActivity::requestToggle() {
     focusManager().setFocus(m_dialog.get());
 }
 
-// Home screen: HomeNX's (folders, sidebar) or CardsNX's (a row of box-art
-// cards). The menu reads the choice when it starts, so it takes a restart.
-void ManagerActivity::requestHomeStyle() {
-    if (m_loading || m_restartRequired)
+// CardsNX's look: written into its settings at once; it shows when HOME starts again.
+void ManagerActivity::requestLook(int style, int layout) {
+    if (m_loading || (style == m_lookStyle && layout == m_lookLayout))
         return;
-    const bool toCards = !m_cardsStyle;
-    m_dialog->show(
-        toCards ? tr("manager.cards_title", "Use CardsNX as HOME?")
-                : tr("manager.homenx_title", "Use HomeNX's HOME?"),
-        toCards ? tr("manager.cards_message", "HOME becomes CardsNX's row of game cards, with Discord, News and updates. It changes after a restart.")
-                : tr("manager.homenx_message", "HOME goes back to HomeNX's folders and sidebar. It changes after a restart."),
-        {
-            {tr("manager.cancel", "Cancel"), {}, true},
-            {toCards ? tr("manager.use_cards", "Use CardsNX as HOME") : tr("manager.use_homenx", "Use HomeNX's HOME"),
-             [this, toCards]() {
-                 std::error_code ec;
-                 std::filesystem::create_directories("sdmc:/config/SwitchU", ec);
-                 {
-                     std::ofstream out(kHomeStyle, std::ios::trunc);
-                     out << (toCards ? "cards" : "homenx") << '\n';
-                 }
-                 if (cardsStyle() != toCards) {
-                     m_errorMessage = tr("manager.style_failed", "The choice couldn't be saved on the SD card.");
-                     refreshPresentation();
-                     return;
-                 }
-                 switchu::FileLog::log("[style] home screen -> %s", toCards ? "cards" : "homenx");
-                 m_cardsStyle = toCards;
-                 m_styleChanged = true;
-                 m_restartRequired = true;
-                 refreshPresentation();
-                 focusFirstAvailable();
-             }, true},
-        }, 0);
-    focusManager().setFocus(m_dialog.get());
+    if (!writeLook(style, layout)) {
+        m_errorMessage = tr("manager.look_failed", "The look couldn't be saved on the SD card.");
+        refreshPresentation();
+        return;
+    }
+    switchu::FileLog::log("[look] style %d layout %d", style, layout);
+    m_lookStyle = style;
+    m_lookLayout = layout;
+    m_lookChanged = true;
+    m_restartRequired = true;
+    m_errorMessage.clear();
+    refreshPresentation();
 }
 
 void ManagerActivity::performPendingToggle() {
@@ -689,6 +753,7 @@ void ManagerActivity::performPendingToggle() {
     m_loading = false;
     m_snapshot = result.snapshot;
     if (result.success) {
+        if (m_pendingTargetEnabled) useCardsAsHome();
         m_restartRequired = true;
         m_errorMessage.clear();
     } else {
@@ -799,7 +864,7 @@ void ManagerActivity::onUpdate(float dt) {
     syncUpdater();
     if (!m_autoUpdateChecked && !m_loading) {
         m_autoUpdateChecked = true;
-        if (std::remove("sdmc:/config/SwitchU/update/autostart") == 0) {
+        if (std::remove("sdmc:/config/CardsNX/update/autostart") == 0) {
             m_autoInstall = true;
             startUpdateCheck();
         }
@@ -830,12 +895,12 @@ void ManagerActivity::onUpdate(float dt) {
     };
     syncButton(m_toggleButton);
     syncButton(m_updateButton);
-    syncButton(m_styleButton);
+    for (ButtonView& look : m_lookButtons) syncButton(look);
     syncButton(m_rebootButton);
     syncButton(m_laterButton);
 
     if (m_cursor && focused && !(m_dialog && m_dialog->isActive()) && focused->isFocusable())
-        m_cursor->moveTo(focused->focusRect().expanded(4.f), 20.f, 0.13f);
+        m_cursor->moveTo(focused->focusRect().expanded(6.f), focusRadius(focused), 0.13f);
 }
 
 void ManagerActivity::onRender(nxui::Renderer&) {
@@ -845,69 +910,94 @@ void ManagerActivity::onRender(nxui::Renderer&) {
 // in the state's colour, the update icon and the "how it works" list.
 void ManagerActivity::drawDecor(nxui::Renderer& r) {
     const float t = seconds();
-    const nxui::Color text = m_theme.textPrimary;
-    const nxui::Color muted = m_theme.textSecondary;
-
+    // The app icon on a raised square, the version pill (with the state's dot).
+    softRaised(r, {64.f, 36.f, 69.f, 69.f}, 20.f);
     if (m_appIcon.valid())
-        r.drawTextureRounded(&m_appIcon, {72.f, 44.f, 70.f, 70.f}, 18.f);
-    const std::string version = ReleaseUpdater::installedVersion();
-    const float vw = m_smallFont.measure(version).x * 0.8f + 40.f;
-    const nxui::Rect pill{1208.f - vw, 60.f, vw, 38.f};
-    r.drawRoundedRect(pill, text.withAlpha(0.08f), 19.f);
-    r.drawRoundedRectOutline(pill, m_theme.panelBorder.withAlpha(0.6f), 19.f, 1.2f);
-    r.drawCircle({pill.x + 18.f, pill.y + 19.f}, 5.f, m_stateColor, 16);
-    r.drawText(version, {pill.x + 30.f, pill.y + 8.f}, &m_smallFont, text, 0.8f);
+        r.drawTextureRounded(&m_appIcon, {64.f, 36.f, 69.f, 69.f}, 20.f);
+    const std::string version = ReleaseUpdater::displayVersion();
+    const float vw = m_smallFont.measure(version).x * 0.86f + 52.f;
+    const nxui::Rect pill{1216.f - vw, 50.f, vw, 44.f};
+    softRaised(r, pill, 22.f);
+    r.drawCircle({pill.x + 22.f, pill.y + 22.f}, 5.f, m_stateColor, 16);
+    r.drawText(version, {pill.x + 34.f, pill.y + 11.f}, &m_smallFont, kText, 0.86f);
 
-    // The power ring: it glows and breathes while HomeNX is on.
-    const nxui::Vec2 c{342.f, 292.f};
+    // The three cards.
+    softRaised(r, {64.f, 133.f, 520.f, 507.f}, 43.f);
+    softRaised(r, {608.f, 133.f, 608.f, 269.f}, 43.f);
+    softRaised(r, {608.f, 421.f, 608.f, 219.f}, 43.f);
+
+    // The power button: pressed in, its ring glowing in the blue while CardsNX is on.
+    const nxui::Vec2 c{324.f, 284.f};
     const bool on = m_runtimeState == InstallationState::Enabled;
     const float pulse = on ? 0.5f + 0.5f * std::sin(t * 2.2f) : 0.f;
-    for (int i = 0; i < 6; ++i)
-        r.drawCircle(c, 100.f + i * 8.f + pulse * 5.f,
-                     m_stateColor.withAlpha((on ? 0.055f : 0.025f) * (6 - i) / 6.f), 64);
-    r.drawCircle(c, 96.f, m_stateColor.withAlpha(on ? 0.95f : 0.5f), 64);
-    r.drawCircle(c, 86.f, nxui::Color(0.06f, 0.08f, 0.13f, 1.f), 64);
-    r.drawCircle(c, 86.f, m_stateColor.withAlpha(0.08f), 64);
-    const nxui::Color glyph = m_stateColor.withAlpha(on ? 1.f : 0.75f);
+    if (on) {
+        for (int i = 0; i < 6; ++i)
+            r.drawCircle(c, 96.f + 8.f * static_cast<float>(i) + 4.f * pulse, kBlue.withAlpha(0.05f * (6 - i) / 6.f), 64);
+    }
+    softPressed(r, {c.x - 87.f, c.y - 87.f, 174.f, 174.f}, 87.f);
+    const nxui::Color glyph = m_stateColor.withAlpha(on ? 1.f : 0.8f);
     drawArc(r, c, 40.f, 35.f, 325.f, 10.f, glyph);
     r.drawLine({c.x, c.y - 52.f}, {c.x, c.y - 8.f}, glyph, 10.f);
     r.drawCircle({c.x, c.y - 52.f}, 5.f, glyph, 16);
     r.drawCircle({c.x, c.y - 8.f}, 5.f, glyph, 16);
+    // The state's dot before its words.
+    const std::string status = m_statusLabel->text();
+    const float sw = m_titleFont.measure(status).x;
+    r.drawCircle({324.f - sw * 0.5f - 18.f, 430.f}, 7.f, m_stateColor, 20);
 
-    // Updates: a round download icon, with a red dot when there's a new build.
-    const nxui::Vec2 u{706.f, 206.f};
-    const nxui::Color blue(0.3f, 0.62f, 1.f, 1.f);
-    r.drawCircle(u, 30.f, blue.withAlpha(0.2f), 40);
-    r.drawLine({u.x, u.y - 15.f}, {u.x, u.y + 6.f}, blue, 5.f);
-    r.drawTriangle({u.x - 11.f, u.y}, {u.x + 11.f, u.y}, {u.x, u.y + 13.f}, blue);
-    r.drawLine({u.x - 14.f, u.y + 19.f}, {u.x + 14.f, u.y + 19.f}, blue, 4.f);
-    if (m_updateState == UpdateUiState::Available)
-        r.drawCircle({u.x + 22.f, u.y - 22.f}, 7.f, nxui::Color(0.95f, 0.3f, 0.32f, 1.f), 20);
-    r.drawText(tr("manager.updates", "Updates"), {752.f, 178.f}, &m_bodyFont, text, 1.f);
-
-    // Home screen: which look HOME has, the two side by side as little cards.
-    r.drawText(tr("manager.home_screen", "Home screen"), {676.f, 418.f}, &m_bodyFont, text, 1.f);
-    struct Look { const char* name; bool cards; float x; };
-    const Look looks[] = {{"HomeNX", false, 676.f}, {"CardsNX", true, 932.f}};
-    for (const Look& l : looks) {
-        const bool now = l.cards == m_cardsStyle;
-        const nxui::Rect box{l.x, 456.f, 244.f, 70.f};
-        r.drawRoundedRect(box, text.withAlpha(now ? 0.10f : 0.04f), 16.f);
-        r.drawRoundedRectOutline(box, now ? nxui::Color(0.30f, 0.62f, 1.f, 1.f) : m_theme.panelBorder.withAlpha(0.5f), 16.f,
-                                 now ? 2.5f : 1.2f);
-        if (l.cards) { // three little cards
-            for (int i = 0; i < 3; ++i)
-                r.drawRoundedRect({box.x + 14.f + i * 18.f, box.y + 14.f, 14.f, 42.f},
-                                  nxui::Color(0.95f, 0.55f + 0.15f * i, 0.4f + 0.2f * i, 0.9f), 4.f);
-        } else { // a grid of icons
-            for (int i = 0; i < 6; ++i)
-                r.drawRoundedRect({box.x + 14.f + (i % 3) * 18.f, box.y + 16.f + (i / 3) * 20.f, 14.f, 14.f},
-                                  nxui::Color(0.3f, 0.62f, 1.f, 0.85f), 4.f);
+    // CardsNX's look: the four styles (a little picture of each), then the two layouts.
+    r.drawText(tr("manager.look", "CardsNX look"), {637.f, 150.f}, &m_bodyFont, kText, 1.f);
+    const std::string when = m_lookChanged ? tr("manager.look_after", "Shows after the restart")
+                                           : tr("manager.look_when", "Changes when HOME restarts");
+    r.drawText(when, {1187.f - m_smallFont.measure(when).x * 0.86f, 158.f}, &m_smallFont, m_lookChanged ? kBlue : kMuted, 0.86f);
+    for (int i = 0; i < 4; ++i) {
+        const nxui::Rect b = m_lookButtons[i].button->rect();
+        const bool chosen = i == m_lookStyle;
+        if (chosen) softPressed(r, b, 22.f);
+        else softRaised(r, b, 22.f);
+        const nxui::Rect sw{b.x + 10.f, b.y + 10.f, b.width - 20.f, 50.f};
+        const nxui::Color bg[] = {{0.20f, 0.32f, 0.66f, 1.f}, {0.059f, 0.067f, 0.09f, 1.f}, kFace, {0.055f, 0.055f, 0.063f, 1.f}};
+        r.drawRoundedRect(sw, bg[i], 12.f);
+        const float pw = (sw.width - 16.f - 12.f) / 3.f;
+        for (int k = 0; k < 3; ++k) {
+            const nxui::Rect p{sw.x + 8.f + (pw + 6.f) * static_cast<float>(k), sw.y + 12.f, pw, 26.f};
+            switch (i) {
+                case 0: r.drawRoundedRect(p, k == 0 ? nxui::Color(1.f, 1.f, 1.f, 1.f) : nxui::Color(1.f, 1.f, 1.f, 0.3f), 13.f); break;
+                case 1: r.drawRoundedRect(p, k == 0 ? nxui::Color(0.239f, 0.373f, 0.839f, 1.f) : nxui::Color(0.149f, 0.165f, 0.208f, 1.f), k == 0 ? 13.f : 8.f); break;
+                case 2: if (k == 0) softPressed(r, p, 13.f); else softRaised(r, p, 13.f); break;
+                default: r.drawRoundedRect(p, k == 0 ? nxui::Color(0.961f, 0.961f, 0.969f, 1.f) : nxui::Color(0.106f, 0.106f, 0.118f, 1.f), 13.f); break;
+            }
         }
-        r.drawText(l.name, {box.x + 86.f, box.y + 12.f}, &m_smallFont, text, 1.f);
-        r.drawText(now ? tr("manager.style_now", "Now") : tr("manager.style_other", "After a restart"),
-                   {box.x + 86.f, box.y + 40.f}, &m_smallFont, muted, 0.78f);
+        r.drawText(std::string(kStyleNames[i]), {b.x + 12.f, b.y + b.height - 34.f}, &m_smallFont, chosen ? kBlue : kText, 0.92f);
+        if (chosen) { // a tick in the corner
+            const nxui::Vec2 k{b.x + b.width - 16.f, b.y + 16.f};
+            r.drawCircle(k, 11.f, kBlue, 24);
+            r.drawLine({k.x - 5.f, k.y}, {k.x - 1.5f, k.y + 4.f}, kFace, 3.f);
+            r.drawLine({k.x - 1.5f, k.y + 4.f}, {k.x + 5.f, k.y - 4.f}, kFace, 3.f);
+        }
     }
+    r.drawText(tr("manager.layout", "Layout"), {637.f, 339.f}, &m_smallFont, kMuted, 0.92f);
+    for (int j = 0; j < 2; ++j) {
+        const nxui::Rect b = m_lookButtons[4 + j].button->rect();
+        const bool chosen = j == m_lookLayout;
+        if (chosen) softPressed(r, b, b.height * 0.5f);
+        else softRaised(r, b, b.height * 0.5f);
+        const std::string name = j == 0 ? tr("manager.layout_default", "Default") : tr("manager.layout_halo", "Halo");
+        const float nw = m_smallFont.measure(name).x * 0.92f;
+        r.drawText(name, {b.x + (b.width - nw) * 0.5f, b.y + 11.f}, &m_smallFont, chosen ? kBlue : kMuted, 0.92f);
+    }
+
+    // Updates: a round download icon (a red dot: there's a new build). Not installed: Install CardsNX.
+    const bool missing = m_snapshot.state == InstallationState::Missing;
+    const nxui::Vec2 u{662.f, 470.f};
+    softRaised(r, {u.x - 25.f, u.y - 25.f, 50.f, 50.f}, 25.f);
+    r.drawLine({u.x, u.y - 12.f}, {u.x, u.y + 4.f}, kText, 4.f);
+    r.drawTriangle({u.x - 9.f, u.y}, {u.x + 9.f, u.y}, {u.x, u.y + 10.f}, kText);
+    r.drawLine({u.x - 11.f, u.y + 15.f}, {u.x + 11.f, u.y + 15.f}, kText, 3.f);
+    if (m_updateState == UpdateUiState::Available)
+        r.drawCircle({u.x + 18.f, u.y - 18.f}, 6.f, kRed, 20);
+    r.drawText(missing ? tr("manager.install_title", "Install CardsNX") : tr("manager.updates", "Updates"), {705.f, 440.f},
+               &m_bodyFont, kText, 1.f);
 }
 
 nxui::Widget* ManagerActivity::focusRoot() {

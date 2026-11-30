@@ -8,7 +8,7 @@
 #include <vector>
 
 // HomeNX's notification centre: what HOME and the Discord overlay told you, one
-// line each in sdmc:/config/SwitchU/notifications.txt (time, kind, title, text,
+// line each in sdmc:/config/CardsNX/notifications.txt (time, kind, title, text,
 // tab-separated; the overlay appends the same way while a game is on). The bell
 // counts the ones newer than notifications_seen.txt (when it was last opened).
 namespace notifications {
@@ -18,8 +18,8 @@ struct Item {
     std::string kind, title, text;
 };
 
-inline constexpr const char* kPath = "sdmc:/config/SwitchU/notifications.txt";
-inline constexpr const char* kSeenPath = "sdmc:/config/SwitchU/notifications_seen.txt";
+inline constexpr const char* kPath = "sdmc:/config/CardsNX/notifications.txt";
+inline constexpr const char* kSeenPath = "sdmc:/config/CardsNX/notifications_seen.txt";
 
 inline std::string flat(std::string s) {
     for (char& c : s)

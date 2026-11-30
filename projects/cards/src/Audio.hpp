@@ -12,7 +12,7 @@ struct Mix_Chunk;
 namespace cards {
 
 // HomeNX's HOME music and sounds, from its install on the SD card
-// (sdmc:/switch/SwitchU/sounds/wiiu): the music tracks in turn (or shuffled),
+// (sdmc:/switch/CardsNX/sounds/wiiu): the music tracks in turn (or shuffled),
 // and the sounds HOME makes when moving, choosing and opening things.
 class Audio {
 public:

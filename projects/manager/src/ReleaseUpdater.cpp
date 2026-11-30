@@ -1,4 +1,5 @@
 #include "ReleaseUpdater.hpp"
+#include "switchu/build_number.hpp"
 
 #include <curl/curl.h>
 #include <minizip/unzip.h>
@@ -28,11 +29,11 @@ namespace {
 // HomeNX: CI republishes one rolling release tagged "latest" and titles it
 // "HomeNX build <N>" once the frontend zip is uploaded; N is the CI run number.
 constexpr const char* kLatestReleaseUrl =
-    "https://api.github.com/repos/ad3333m/homenx/releases/tags/latest";
-constexpr const char* kWorkRoot = "sdmc:/config/SwitchU/update";
-constexpr const char* kArchivePath = "sdmc:/config/SwitchU/update/SwitchU-update.zip";
-constexpr const char* kArchivePartPath = "sdmc:/config/SwitchU/update/SwitchU-update.zip.part";
-constexpr const char* kStagingRoot = "sdmc:/config/SwitchU/update/staging";
+    "https://api.github.com/repos/ad3333m/CardsNX/releases/tags/latest";
+constexpr const char* kWorkRoot = "sdmc:/config/CardsNX/update";
+constexpr const char* kArchivePath = "sdmc:/config/CardsNX/update/SwitchU-update.zip";
+constexpr const char* kArchivePartPath = "sdmc:/config/CardsNX/update/SwitchU-update.zip.part";
+constexpr const char* kStagingRoot = "sdmc:/config/CardsNX/update/staging";
 constexpr std::uint64_t kMaxArchiveBytes = 256ULL * 1024ULL * 1024ULL;
 constexpr std::uint64_t kMaxExtractedBytes = 512ULL * 1024ULL * 1024ULL;
 
@@ -247,7 +248,7 @@ std::string hexDigest(const std::array<std::uint8_t, SHA256_HASH_SIZE>& digest) 
 
 // HomeNX: what a partial download in kArchivePartPath belongs to ("<size> <sha256>"),
 // so a later run can continue it instead of starting over.
-constexpr const char* kPartInfoPath = "sdmc:/config/SwitchU/update/SwitchU-update.zip.part.info";
+constexpr const char* kPartInfoPath = "sdmc:/config/CardsNX/update/SwitchU-update.zip.part.info";
 
 std::string partKey(const ReleaseInfo& release) {
     return std::to_string(release.downloadSize) + " " + lower(release.sha256);
@@ -396,12 +397,13 @@ std::string safeRelativePath(std::string raw) {
         if (part == ".." || part == ".") return {};
     }
     const bool daemon = raw.rfind("atmosphere/contents/0100000000001000/", 0) == 0;
-    const bool menu = raw.rfind("switch/SwitchU/", 0) == 0;
-    const bool manager = raw.rfind("switch/SwitchU-Manager/", 0) == 0
+    const bool media = raw == "switch/homenx-video/homenx-video.nro";
+    const bool menu = raw.rfind("switch/CardsNX/", 0) == 0;
+    const bool manager = raw.rfind("switch/CardsNX-Manager/", 0) == 0
         || raw.rfind("switch/HomeNX-Toggle/", 0) == 0
         || raw.rfind("switch/NXToggle/", 0) == 0
         || raw.rfind("switch/HomeNX-Loader/", 0) == 0;
-    return daemon || menu || manager ? raw : std::string();
+    return daemon || media || menu || manager ? raw : std::string();
 }
 
 std::vector<std::string> extractArchive(std::atomic<float>& progress,
@@ -460,8 +462,8 @@ std::vector<std::string> extractArchive(std::atomic<float>& progress,
             }
             files.push_back(relative);
             hasDaemon |= relative == "atmosphere/contents/0100000000001000/exefs.nsp";
-            hasMenuMain |= relative == "switch/SwitchU/bin/menu/main";
-            hasMenuNpdm |= relative == "switch/SwitchU/bin/menu/main.npdm";
+            hasMenuMain |= relative == "switch/CardsNX/bin/menu/main";
+            hasMenuNpdm |= relative == "switch/CardsNX/bin/menu/main.npdm";
         }
         rc = unzGoToNextFile(archive);
         ++processedEntries;
@@ -510,7 +512,7 @@ void rollback(std::vector<Replacement>& replacements) {
 // .nro, a font the menu is reading) are parked next to the original as
 // <file>.homenx-pending and listed here; ReleaseUpdater::applyPending() swaps
 // them in when HomeNX next starts, before it opens anything.
-constexpr const char* kPendingList = "sdmc:/config/SwitchU/update/pending.txt";
+constexpr const char* kPendingList = "sdmc:/config/CardsNX/update/pending.txt";
 constexpr const char* kPendingSuffix = ".homenx-pending";
 
 bool sameContents(const std::filesystem::path& a, const std::filesystem::path& b) {
@@ -684,6 +686,12 @@ ReleaseInfo ReleaseUpdater::checkLatest() {
     // "HomeNX build 57" -> "build 57"; versionParts() reads the digits.
     const std::size_t at = release.name.find("build ");
     release.version = at == std::string::npos ? std::string() : release.name.substr(at);
+    // Its version to show ("v2.1"): the notes start with it (CI writes them from VERSION).
+    if (json.contains("body") && json["body"].is_string()) {
+        const std::string body = json["body"].get<std::string>();
+        if (body.size() > 1 && (body[0] == 'v' || body[0] == 'V') && std::isdigit(static_cast<unsigned char>(body[1])))
+            release.label = body.substr(0, std::min(body.find_first_of(" \r\n"), std::size_t{16}));
+    }
     int bestScore = -1;
     if (json.contains("assets") && json["assets"].is_array()) {
         for (const auto& asset : json["assets"]) {
@@ -761,8 +769,16 @@ UpdateInstallResult ReleaseUpdater::install(const ReleaseInfo& release,
     return result;
 }
 
+std::string ReleaseUpdater::displayVersion() {
+    std::ifstream in("sdmc:/switch/CardsNX/homenx-version.txt");
+    std::string line;
+    if (in && std::getline(in, line) && line.size() > 1 && line[0] == 'v' && std::isdigit(static_cast<unsigned char>(line[1])))
+        return line.substr(0, std::min(line.find_first_of(" \r\n"), std::size_t{16}));
+    return installedVersion();
+}
+
 std::string ReleaseUpdater::installedVersion() {
-    std::ifstream in("sdmc:/switch/SwitchU/homenx-build.txt");
+    std::ifstream in("sdmc:/switch/CardsNX/homenx-build.txt");
     std::string line;
     if (in && std::getline(in, line) && line.rfind("build ", 0) == 0) return line;
     return "build 0";

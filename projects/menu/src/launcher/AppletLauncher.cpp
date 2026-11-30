@@ -20,6 +20,10 @@
 #include <fstream>
 #include <cstdio>
 
+bool AppletLauncher::launchNro(const std::string& path, uint64_t hostTitleId, AccountUid uid, bool applicationOnly) {
+    return launchNro(path, hostTitleId, uid, applicationOnly ? NroMode::Application : NroMode::Default);
+}
+
 void AppletLauncher::init(Callbacks cbs) {
     m_cb = std::move(cbs);
 }
@@ -156,7 +160,7 @@ bool AppletLauncher::requestLaunch(uint64_t titleId, AccountUid uid) {
     if (R_FAILED(rc))
         DebugLog::log("[launcher] FAIL: 0x%X", rc);
     else
-        DebugLog::log("[launcher] command sent; the daemon starts it while the menu closes");
+        DebugLog::log("[launcher] command sent; the daemon starts it after the menu closes");
     return R_SUCCEEDED(rc);
 }
 
@@ -164,16 +168,17 @@ void AppletLauncher::closeForLaunch() {
     if (m_cb.requestExit) m_cb.requestExit();
 }
 
-void AppletLauncher::resumeApplication() {
+bool AppletLauncher::resumeApplication() {
     if (m_suspendedTitleId == 0) {
         DebugLog::log("[launcher] no app suspended!");
-        return;
+        return false;
     }
     switchu::FileLog::log("[launcher] resume: sending command");
     const Result rc = switchu::menu::smi_cmd::resumeApplication();
     switchu::FileLog::log("[launcher] resume: command returned 0x%X", rc);
-    if (m_cb.requestExit) m_cb.requestExit();
-    switchu::FileLog::log("[launcher] resume: exit requested");
+    if (R_FAILED(rc) || !m_cb.requestExit) return false;
+    m_cb.requestExit();
+    return true;
 }
 
 void AppletLauncher::terminateApplication() {
@@ -197,23 +202,23 @@ constexpr const char* kHbmenuOriginal = "sdmc:/hbmenu.nro.homenx-original";
 // The Loader ships inside HomeNX's own folder (every updater writes there);
 // switch/HomeNX-Loader/ was build 13's spot, which older updaters skipped.
 constexpr const char* kLoaderSources[] = {
-    "sdmc:/switch/SwitchU/bin/homenx-loader.nro",
+    "sdmc:/switch/CardsNX/bin/homenx-loader.nro",
     "sdmc:/switch/HomeNX-Loader/HomeNX-Loader.nro",
 };
-constexpr const char* kLoaderNext = "sdmc:/config/SwitchU/hbl_next.txt";
+constexpr const char* kLoaderNext = "sdmc:/config/CardsNX/hbl_next.txt";
 
 bool nroNamed(const char* path, const char* name) {
     HomebrewApp app;
     return readHomebrew(path, app) && strcasecmp(app.name.c_str(), name) == 0;
 }
 
-void writeLine(const char* path, const std::string& line) {
+bool writeLine(const char* path, const std::string& line) {
     std::error_code ec;
     std::filesystem::create_directories(std::filesystem::path(path).parent_path(), ec);
-    if (FILE* f = std::fopen(path, "w")) {
-        std::fputs((line + "\n").c_str(), f);
-        std::fclose(f);
-    }
+    std::ofstream file(path, std::ios::trunc);
+    file << line << '\n';
+    file.close();
+    return file.good();
 }
 } // namespace
 
@@ -222,7 +227,7 @@ void writeLine(const char* path, const std::string& line) {
 // Loader there, which hands over to the requested .nro or to Sphaira.
 // The Loader is compiled into the menu (CI generates loader_nro.inc from the
 // built HomeNX-Loader.nro), so it can't go missing; the copies in
-// switch/SwitchU/bin/ are only a fallback for builds without it.
+// switch/CardsNX/bin/ are only a fallback for builds without it.
 #if __has_include("generated/loader_nro.inc")
 #include "generated/loader_nro.inc" // const unsigned char kLoaderNroData[]
 #define HOMENX_EMBEDDED_LOADER 1
@@ -270,7 +275,7 @@ bool AppletLauncher::installLoader() {
     g_loaderError.clear();
     const std::vector<std::uint8_t> loader = loaderBytes();
     if (loader.empty()) {
-        g_loaderError = "The Loader isn't in this HomeNX build or in switch/SwitchU/bin/.";
+        g_loaderError = "The Loader isn't in this HomeNX build or in switch/CardsNX/bin/.";
         return false;
     }
     std::error_code ec;
@@ -319,14 +324,14 @@ void AppletLauncher::restoreHbmenu() {
 }
 
 // The updaters only write inside HomeNX's folders, so apps that live elsewhere
-// ship in switch/SwitchU/bin and are copied out here.
+// ship in switch/CardsNX/bin and are copied out here.
 void AppletLauncher::installBundledApps() {
     static const struct { const char* source; const char* dir; const char* target; } kApps[] = {
-        {"sdmc:/switch/SwitchU/bin/homenx-toggle.nro", "sdmc:/switch/NXToggle",
+        {"sdmc:/switch/CardsNX/bin/homenx-toggle.nro", "sdmc:/switch/NXToggle",
          "sdmc:/switch/NXToggle/NXToggle.nro"},
-        {"sdmc:/switch/SwitchU/bin/homebrew-manager.nro", "sdmc:/switch/Homebrew-Manager",
+        {"sdmc:/switch/CardsNX/bin/homebrew-manager.nro", "sdmc:/switch/Homebrew-Manager",
          "sdmc:/switch/Homebrew-Manager/Homebrew-Manager.nro"},
-        {"sdmc:/switch/SwitchU/bin/cardsnx.nro", "sdmc:/switch/CardsNX",
+        {"sdmc:/switch/CardsNX/bin/cardsnx.nro", "sdmc:/switch/CardsNX",
          "sdmc:/switch/CardsNX/CardsNX.nro"},
     };
     // Same bytes, not just the same size: .nro/.ovl segments are page-aligned,
@@ -350,20 +355,20 @@ void AppletLauncher::installBundledApps() {
     { // the Homebrew Manager's first name: HomeNX Updater
         std::error_code ec;
         std::filesystem::remove_all("sdmc:/switch/HomeNX-Updater", ec);
-        std::filesystem::remove("sdmc:/switch/SwitchU/bin/homenx-updater.nro", ec);
+        std::filesystem::remove("sdmc:/switch/CardsNX/bin/homenx-updater.nro", ec);
         std::filesystem::remove_all("sdmc:/switch/HomeNX-Cards", ec); // CardsNX's first name
-        std::filesystem::remove("sdmc:/switch/SwitchU/bin/homenx-cards.nro", ec);
+        std::filesystem::remove("sdmc:/switch/CardsNX/bin/homenx-cards.nro", ec);
         std::filesystem::remove_all("sdmc:/switch/HomeNX-Toggle", ec); // NXToggle's first name
         // The Discord overlay is gone (nx-ovlloader crashed on it: User Break 0x1159).
         std::filesystem::remove("sdmc:/switch/.overlays/homenx-discord.ovl", ec);
-        std::filesystem::remove("sdmc:/switch/SwitchU/bin/homenx-discord.ovl", ec);
+        std::filesystem::remove("sdmc:/switch/CardsNX/bin/homenx-discord.ovl", ec);
     }
     // Comparing every byte read ~26 MB (CardsNX.nro twice) and held each console
     // start 2.6-3 s before HOME. Once a copy is known to match, the size and write
     // time of both files are kept: while neither changed, it still matches. An
     // update replaces the source and a file put there by hand changes the target,
     // and either one gets the full comparison again. Without write times (0), always.
-    constexpr const char* kStamp = "sdmc:/config/SwitchU/bundled_apps.stamp";
+    constexpr const char* kStamp = "sdmc:/config/CardsNX/bundled_apps.stamp";
     auto stampLine = [](const char* source, const char* target) {
         struct stat src{}, dst{};
         if (stat(source, &src) != 0 || stat(target, &dst) != 0 || src.st_mtime == 0 || dst.st_mtime == 0)
@@ -444,7 +449,7 @@ void AppletLauncher::installBundledApps() {
     {
         std::error_code gone;
         std::filesystem::remove("sdmc:/switch/.overlays/homenx-achievements.ovl", gone);
-        std::filesystem::remove("sdmc:/switch/SwitchU/bin/homenx-achievements.ovl", gone);
+        std::filesystem::remove("sdmc:/switch/CardsNX/bin/homenx-achievements.ovl", gone);
     }
     // Ultrahand settings for the overlay, in sdmc:/config/ultrahand/overlays.ini:
     // force_support=true: it's built with the new libnx (MOD0 "LNY2"), but an
@@ -500,7 +505,7 @@ void AppletLauncher::installBundledApps() {
     // HOME or a game started: back to the 4 MB default, once (the overlay does
     // the same). A size chosen in Ultrahand afterwards is left alone.
     constexpr const char* kHeap = "sdmc:/config/nx-ovlloader/heap_size.bin";
-    constexpr const char* kHeapRestored = "sdmc:/config/SwitchU/overlay_heap_restored";
+    constexpr const char* kHeapRestored = "sdmc:/config/CardsNX/overlay_heap_restored";
     if (!std::filesystem::exists(kHeapRestored, ec)) {
         std::uint64_t size = 0;
         if (std::FILE* f = std::fopen(kHeap, "rb")) {
@@ -515,40 +520,37 @@ void AppletLauncher::installBundledApps() {
 }
 
 namespace {
-constexpr const char* kHblDir = "sdmc:/switch/SwitchU/bin/hbl";
+constexpr const char* kHblAppletDir = "sdmc:/switch/CardsNX/bin/hbl-applet";
+constexpr const char* kHblDir = "sdmc:/switch/CardsNX/bin/hbl";
 constexpr const char* kHblNsp = "sdmc:/atmosphere/hbl.nsp";
 }
 
-// hbl.nsp's npdm declares the process an applet (kernel capability "application
-// type" = 2). Atmosphère's own hbl-over-a-game path swaps in the game's
-// capabilities; launching it as external code doesn't, so AM rejected the
-// borrowed game and Sphaira fell back to HOME. Declare it an application (1), in
-// both the ACI0 and the ACID kernel capabilities (the ACI0 must fit the ACID).
-// Capability word for the type: (type << 14) | 0x1FFF.
-static bool patchHblNpdmAsApplication(std::vector<char>& npdm) {
-    auto u32At = [&](std::size_t off) -> u32 {
-        u32 v = 0;
-        if (off + 4 <= npdm.size()) std::memcpy(&v, npdm.data() + off, 4);
-        return v;
+// ECS supplies raw code, so match both the process type and the physical
+// memory pool to the game or Album that will host hbloader.
+static bool configureHblHost(std::vector<char>& npdm, bool applet) {
+    auto read = [&](size_t off) {
+        u32 value;
+        std::memcpy(&value, npdm.data() + off, sizeof(value));
+        return value;
     };
-    auto patchKac = [&](std::size_t kacOff, std::size_t kacSize) {
-        int patched = 0;
-        for (std::size_t off = kacOff; off + 4 <= kacOff + kacSize && off + 4 <= npdm.size(); off += 4) {
-            const u32 cap = u32At(off);
-            if ((cap & 0x3FFF) == 0x1FFF && ((cap >> 14) & 7) != 1) {
-                const u32 app = (1u << 14) | 0x1FFF;
-                std::memcpy(npdm.data() + off, &app, 4);
-                ++patched;
-            }
+    if (npdm.size() < 0x80 || read(0) != 0x4154454D) return false;
+    const size_t aci = read(0x70), acid = read(0x78);
+    if (aci + 0x38 > npdm.size() || acid + 0x238 > npdm.size() ||
+        read(aci) != 0x30494341 || read(acid + 0x200) != 0x44494341) return false;
+    auto setType = [&](size_t base, size_t descriptor) {
+        size_t start = base + read(descriptor), bytes = read(descriptor + 4);
+        if (start > npdm.size() || bytes > npdm.size() - start || bytes % 4) return false;
+        for (size_t off = start; off < start + bytes; off += 4) {
+            if ((read(off) & 0x3FFF) != 0x1FFF) continue;
+            const u32 cap = ((applet ? 2u : 1u) << 14) | 0x1FFF;
+            std::memcpy(npdm.data() + off, &cap, sizeof(cap));
+            return true;
         }
-        return patched;
+        return false;
     };
-    if (npdm.size() < 0x80 || u32At(0) != 0x4154454D /* META */) return false;
-    const std::size_t aci = u32At(0x70), acid = u32At(0x78);
-    if (u32At(aci) != 0x30494341 /* ACI0 */ || u32At(acid + 0x200) != 0x44494341 /* ACID */) return false;
-    const int a = patchKac(aci + u32At(aci + 0x30), u32At(aci + 0x34));
-    const int b = patchKac(acid + u32At(acid + 0x230), u32At(acid + 0x234));
-    DebugLog::log("[launcher] hbl npdm application type patched aci=%d acid=%d", a, b);
+    if (!setType(aci, aci + 0x30) || !setType(acid, acid + 0x230)) return false;
+    const u32 flags = (read(acid + 0x20C) & ~0x3Cu) | (applet ? 4u : 0u);
+    std::memcpy(npdm.data() + acid + 0x20C, &flags, sizeof(flags));
     return true;
 }
 
@@ -559,12 +561,14 @@ bool AppletLauncher::prepareHbl() {
     const std::string stampPath = std::string(kHblDir) + "/source-size";
     if (!std::filesystem::exists(kHblNsp, ec)) return false;
     // "-app": stamp of npdms patched to application type (older ones get redone).
-    const std::string size = std::to_string(std::filesystem::file_size(kHblNsp, ec)) + "-app";
+    const std::string size = std::to_string(std::filesystem::file_size(kHblNsp, ec)) + "-app-pool-v2-and-applet";
     {
         std::ifstream stamp(stampPath);
         std::string seen;
         if (std::getline(stamp, seen) && seen == size
-            && std::filesystem::exists(mainPath, ec) && std::filesystem::exists(npdmPath, ec))
+            && std::filesystem::exists(mainPath, ec) && std::filesystem::exists(npdmPath, ec)
+            && std::filesystem::exists(std::string(kHblAppletDir) + "/main", ec)
+            && std::filesystem::exists(std::string(kHblAppletDir) + "/main.npdm", ec))
             return true;
     }
     // PFS0: header, file entries {u64 offset, u64 size, u32 name, u32 pad},
@@ -580,6 +584,7 @@ bool AppletLauncher::prepareHbl() {
     if (h.magic != 0x30534650 /* PFS0 */ || h.count > 16 || entriesEnd + h.strings > nsp.size()) return false;
     const std::size_t dataStart = entriesEnd + h.strings;
     std::filesystem::create_directories(kHblDir, ec);
+    std::filesystem::create_directories(kHblAppletDir, ec);
     bool gotMain = false, gotNpdm = false;
     for (u32 i = 0; i < h.count; ++i) {
         Entry e;
@@ -591,9 +596,16 @@ bool AppletLauncher::prepareHbl() {
         if (n != "main" && n != "main.npdm") continue;
         std::vector<char> data(nsp.begin() + dataStart + e.offset,
                                nsp.begin() + dataStart + e.offset + e.size);
-        if (n == "main.npdm" && !patchHblNpdmAsApplication(data)) return false;
-        std::ofstream(std::string(kHblDir) + "/" + n, std::ios::binary | std::ios::trunc)
-            .write(data.data(), static_cast<std::streamsize>(data.size()));
+        if (n == "main.npdm" && !configureHblHost(data, true)) return false;
+        std::ofstream appletFile(std::string(kHblAppletDir) + "/" + n, std::ios::binary | std::ios::trunc);
+        appletFile.write(data.data(), static_cast<std::streamsize>(data.size()));
+        appletFile.close();
+        if (!appletFile) return false;
+        if (n == "main.npdm" && !configureHblHost(data, false)) return false;
+        std::ofstream appFile(std::string(kHblDir) + "/" + n, std::ios::binary | std::ios::trunc);
+        appFile.write(data.data(), static_cast<std::streamsize>(data.size()));
+        appFile.close();
+        if (!appFile) return false;
         (n == "main" ? gotMain : gotNpdm) = true;
     }
     if (gotMain && gotNpdm) std::ofstream(stampPath) << size;
@@ -601,16 +613,16 @@ bool AppletLauncher::prepareHbl() {
     return gotMain && gotNpdm;
 }
 
-// Application mode when we can borrow a game; the Album (applet) otherwise.
-// applicationOnly (Nextendo): never the Album; false if it can't start that way.
-static bool startHomebrew(AppletLauncher& self, uint64_t hostTitleId, AccountUid uid,
-                          const AppletLauncher::Callbacks& cb, bool applicationOnly = false) {
+// Prefer application mode unless the caller or settings select an applet.
+static bool startHomebrew(uint64_t hostTitleId, AccountUid uid,
+                          const AppletLauncher::Callbacks& cb, AppletLauncher::NroMode mode) {
+    const bool applicationOnly = mode == AppletLauncher::NroMode::Application;
     std::error_code ec;
     // A fresh session: the Loader ends the process when it's started again in the
     // one it recorded here (the homebrew was closed). See projects/loader.
-    std::filesystem::remove("sdmc:/config/SwitchU/hbl_chained.txt", ec);
-    // Tells the daemon not to fall back to the Album if this launch fails.
-    constexpr const char* kApplicationOnly = "sdmc:/config/SwitchU/homebrew_application_only";
+    std::filesystem::remove("sdmc:/config/CardsNX/hbl_chained.txt", ec);
+    // Tells the daemon whether an applet fallback is allowed.
+    constexpr const char* kApplicationOnly = "sdmc:/config/CardsNX/homebrew_application_only";
     if (applicationOnly) {
         if (FILE* f = std::fopen(kApplicationOnly, "w")) std::fclose(f);
     } else {
@@ -618,8 +630,8 @@ static bool startHomebrew(AppletLauncher& self, uint64_t hostTitleId, AccountUid
     }
     // Settings > HomeNX "Sphaira as an application" off. No game to borrow
     // (hostTitleId 0): the daemon finds one itself.
-    const bool appletOnly = !applicationOnly
-        && std::filesystem::exists("sdmc:/switch/SwitchU/homebrew_applet_mode", ec);
+    const bool appletOnly = mode == AppletLauncher::NroMode::Applet || (!applicationOnly
+        && std::filesystem::exists("sdmc:/switch/CardsNX/homebrew_applet_mode", ec));
     if (!appletOnly && std::filesystem::exists(std::string(kHblDir) + "/main", ec)) {
         const Result rc = switchu::menu::smi_cmd::launchHomebrewApp(uid, hostTitleId);
         DebugLog::log("[launcher] homebrew as application via %016lX rc=0x%X", hostTitleId, rc);
@@ -634,22 +646,28 @@ static bool startHomebrew(AppletLauncher& self, uint64_t hostTitleId, AccountUid
                       static_cast<unsigned long>(hostTitleId));
         return false;
     }
-    self.launchAlbum();
+    const Result rc = switchu::menu::smi_cmd::sendSimple(switchu::smi::SystemMessage::LaunchHomebrewApplet);
+    if (R_FAILED(rc)) return false;
+    if (cb.requestExit) cb.requestExit();
     return true;
 }
 
 bool AppletLauncher::launchSphaira(uint64_t hostTitleId, AccountUid uid) {
-    if (!installLoader()) return false;
-    writeLine(kLoaderNext, "sphaira"); // (with nothing asked, the Loader opens the user's own hbmenu)
-    startHomebrew(*this, hostTitleId, uid, m_cb);
-    return true;
+    return launchNro("sphaira", hostTitleId, uid);
 }
 
 bool AppletLauncher::launchNro(const std::string& path, uint64_t hostTitleId, AccountUid uid,
-                               bool applicationOnly) {
+                               NroMode mode) {
+    if (!prepareHbl()) {
+        g_loaderError = "Couldn't prepare Atmosphère's homebrew loader.";
+        return false;
+    }
     if (!installLoader()) return false;
-    writeLine(kLoaderNext, path);
-    return startHomebrew(*this, hostTitleId, uid, m_cb, applicationOnly);
+    if (writeLine(kLoaderNext, path) && startHomebrew(hostTitleId, uid, m_cb, mode))
+        return true;
+    std::remove(kLoaderNext);
+    restoreHbmenu();
+    return false;
 }
 
 Result AppletLauncher::createMii() { launchMiiEditor(); return 0; }
@@ -766,7 +784,7 @@ void AppletLauncher::launchAlbum()     { logRc("album", albumLaShowAllAlbumFiles
 
 // Hand the process to Sphaira through hbloader, so it keeps HomeNX's mode
 // (application mode when HomeNX was started over a game).
-bool AppletLauncher::launchNro(const std::string& path, uint64_t, AccountUid, bool) {
+bool AppletLauncher::launchNro(const std::string& path, uint64_t, AccountUid, NroMode) {
     std::string args = "\"" + path + "\"";
     Result rc = envSetNextLoad(path.c_str(), args.c_str());
     logRc(path.c_str(), rc);
@@ -784,12 +802,12 @@ bool AppletLauncher::prepareHbl() { return false; }
 // HomeNX.nro carries Sphaira in its romfs; copy it to the SD once (an .nro
 // has to be a real file for hbloader), then use the user's own as a fallback.
 bool AppletLauncher::launchSphaira(uint64_t, AccountUid) {
-    const char* bundled = "sdmc:/switch/SwitchU/bin/sphaira.nro";
+    const char* bundled = "sdmc:/switch/CardsNX/bin/sphaira.nro";
     std::error_code ec;
     if (std::filesystem::exists("romfs:/bin/sphaira.nro", ec)
         && (!std::filesystem::exists(bundled, ec)
             || std::filesystem::file_size(bundled, ec) != std::filesystem::file_size("romfs:/bin/sphaira.nro", ec))) {
-        std::filesystem::create_directories("sdmc:/switch/SwitchU/bin", ec);
+        std::filesystem::create_directories("sdmc:/switch/CardsNX/bin", ec);
         std::filesystem::copy_file("romfs:/bin/sphaira.nro", bundled,
                                    std::filesystem::copy_options::overwrite_existing, ec);
     }
@@ -887,7 +905,7 @@ bool AppletLauncher::requestLaunch(uint64_t titleId, AccountUid) {
 void AppletLauncher::closeForLaunch() {
     if (m_cb.requestExit) m_cb.requestExit();
 }
-void AppletLauncher::resumeApplication()       {}
+bool AppletLauncher::resumeApplication() { return false; }
 void AppletLauncher::terminateApplication()    {}
 void AppletLauncher::checkRunningApplication() {}
 

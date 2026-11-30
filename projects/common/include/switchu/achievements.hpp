@@ -29,16 +29,16 @@ enum class Kind : std::uint8_t {
 
 // The milestones work for every game; each game's own goals (its pack) stay either way.
 // Settings > Achievements turns them off. What was earned is kept.
-inline constexpr const char* kMilestonesOffFlag = "sdmc:/config/SwitchU/achievement_milestones_off";
+inline constexpr const char* kMilestonesOffFlag = "sdmc:/config/CardsNX/achievement_milestones_off";
 // Each game's own achievements (packs): read from the game's memory through Atmosphère's dmnt.
-inline constexpr const char* kPacksOffFlag = "sdmc:/config/SwitchU/achievement_packs_off";
+inline constexpr const char* kPacksOffFlag = "sdmc:/config/CardsNX/achievement_packs_off";
 inline bool packsEnabled() {
     std::error_code ec;
     return !std::filesystem::exists(kPacksOffFlag, ec);
 }
 inline void setPacksEnabled(bool enabled) {
     std::error_code ec;
-    std::filesystem::create_directories("sdmc:/config/SwitchU", ec);
+    std::filesystem::create_directories("sdmc:/config/CardsNX", ec);
     if (enabled) std::filesystem::remove(kPacksOffFlag, ec);
     else std::ofstream(kPacksOffFlag) << '1';
 }
@@ -48,10 +48,14 @@ inline bool milestonesEnabled() {
 }
 inline void setMilestonesEnabled(bool enabled) {
     std::error_code ec;
-    std::filesystem::create_directories("sdmc:/config/SwitchU", ec);
+    std::filesystem::create_directories("sdmc:/config/CardsNX", ec);
     if (enabled) std::filesystem::remove(kMilestonesOffFlag, ec);
     else std::ofstream(kMilestonesOffFlag) << '1';
 }
+
+// Medals: bronze, silver, gold, each worth points (CardsNX adds them up into your level).
+enum class Tier : std::uint8_t { Bronze, Silver, Gold };
+inline constexpr int tierPoints(Tier t) { return t == Tier::Gold ? 50 : t == Tier::Silver ? 25 : 10; }
 
 struct Milestone {
     const char* id;   // as kept in the file
@@ -59,30 +63,35 @@ struct Milestone {
     const char* about;
     Kind kind;
     std::uint32_t goal; // hours, games or achievements (a Moment: unused)
+    Tier tier = Tier::Bronze;
 };
 
 inline constexpr Milestone kPerGame[] = {
-    {"h10", "Hooked", "Play it for 10 hours", Kind::Hours, 10},
-    {"h25", "Dedicated", "Play it for 25 hours", Kind::Hours, 25},
-    {"h50", "Devoted", "Play it for 50 hours", Kind::Hours, 50},
-    {"h100", "Legend", "Play it for 100 hours", Kind::Hours, 100},
-    {"session3", "Lost in it", "Play it for 3 hours in one go", Kind::Moment, 0},
-    {"back", "Welcome back", "Play it again after 6 months away", Kind::Moment, 0},
-    {"perfect", "Perfect", "Earn every one of its own achievements", Kind::Moment, 0}, // (only with a pack)
+    {"h1", "Warming up", "Play it for 1 hour", Kind::Hours, 1, Tier::Bronze},
+    {"h10", "Hooked", "Play it for 10 hours", Kind::Hours, 10, Tier::Bronze},
+    {"h25", "Dedicated", "Play it for 25 hours", Kind::Hours, 25, Tier::Silver},
+    {"h50", "Devoted", "Play it for 50 hours", Kind::Hours, 50, Tier::Silver},
+    {"h100", "Legend", "Play it for 100 hours", Kind::Hours, 100, Tier::Gold},
+    {"session3", "Lost in it", "Play it for 3 hours in one go", Kind::Moment, 0, Tier::Silver},
+    {"back", "Welcome back", "Play it again after 6 months away", Kind::Moment, 0, Tier::Bronze},
+    {"perfect", "Perfect", "Earn every one of its own achievements", Kind::Moment, 0, Tier::Gold}, // (only with a pack)
 };
 
 inline constexpr Milestone kOverall[] = {
-    {"games5", "Explorer", "Play 5 different games", Kind::Games, 5},
-    {"games15", "Globetrotter", "Play 15 different games", Kind::Games, 15},
-    {"lib25", "Collector", "Have 25 games installed", Kind::Installed, 25},
-    {"lib50", "Curator", "Have 50 games installed", Kind::Installed, 50},
-    {"lib100", "Archivist", "Have 100 games installed", Kind::Installed, 100},
-    {"hunt10", "Achievement hunter", "Earn 10 of your games' own achievements", Kind::Earned, 10},
-    {"hunt50", "Trophy room", "Earn 50 of your games' own achievements", Kind::Earned, 50},
-    {"night", "Night owl", "Play a game between midnight and 4 a.m.", Kind::Moment, 0},
-    {"total100", "Marathon", "Play games for 100 hours in all", Kind::Hours, 100},
-    {"total500", "Lifer", "Play games for 500 hours in all", Kind::Hours, 500},
-    {"total1000", "Unstoppable", "Play games for 1,000 hours in all", Kind::Hours, 1000},
+    {"games1", "First steps", "Play your first game", Kind::Games, 1, Tier::Bronze},
+    {"games5", "Explorer", "Play 5 different games", Kind::Games, 5, Tier::Bronze},
+    {"games15", "Globetrotter", "Play 15 different games", Kind::Games, 15, Tier::Silver},
+    {"games30", "Connoisseur", "Play 30 different games", Kind::Games, 30, Tier::Gold},
+    {"lib25", "Collector", "Have 25 games installed", Kind::Installed, 25, Tier::Bronze},
+    {"lib50", "Curator", "Have 50 games installed", Kind::Installed, 50, Tier::Silver},
+    {"lib100", "Archivist", "Have 100 games installed", Kind::Installed, 100, Tier::Gold},
+    {"hunt10", "Achievement hunter", "Earn 10 of your games' own achievements", Kind::Earned, 10, Tier::Silver},
+    {"hunt50", "Trophy room", "Earn 50 of your games' own achievements", Kind::Earned, 50, Tier::Gold},
+    {"night", "Night owl", "Play a game between midnight and 4 a.m.", Kind::Moment, 0, Tier::Bronze},
+    {"total10", "Getting started", "Play games for 10 hours in all", Kind::Hours, 10, Tier::Bronze},
+    {"total100", "Marathon", "Play games for 100 hours in all", Kind::Hours, 100, Tier::Silver},
+    {"total500", "Lifer", "Play games for 500 hours in all", Kind::Hours, 500, Tier::Gold},
+    {"total1000", "Unstoppable", "Play games for 1,000 hours in all", Kind::Hours, 1000, Tier::Gold},
 };
 
 inline const Milestone* milestone(const char* id) {
@@ -115,7 +124,7 @@ inline float progress(const Milestone& m, const Facts& f) {
     return r >= 1.0 ? 1.f : static_cast<float>(r);
 }
 
-inline constexpr const char* kPath = "sdmc:/config/SwitchU/achievements.txt";
+inline constexpr const char* kPath = "sdmc:/config/CardsNX/achievements.txt";
 
 // What's earned: "<title id> <achievement>" (or "all <achievement>") -> when
 // (POSIX seconds); and the totals HOME saw last (the overlay shows them).
@@ -166,7 +175,7 @@ inline Earned load() {
 // Written whole, through a .tmp renamed into place (the overlay may be reading it).
 inline void save(const Earned& e) {
     std::error_code ec;
-    std::filesystem::create_directories("sdmc:/config/SwitchU", ec);
+    std::filesystem::create_directories("sdmc:/config/CardsNX", ec);
     const std::string tmp = std::string(kPath) + ".tmp";
     {
         std::ofstream out(tmp, std::ios::trunc);
@@ -180,7 +189,7 @@ inline void save(const Earned& e) {
 }
 
 // Apps that aren't games (HOME's Media page: YouTube and the like): their time isn't play.
-inline constexpr const char* kSkipPath = "sdmc:/config/SwitchU/achievements_skip.txt";
+inline constexpr const char* kSkipPath = "sdmc:/config/CardsNX/achievements_skip.txt";
 
 inline std::set<std::uint64_t> loadSkipped() {
     std::set<std::uint64_t> out;
@@ -194,7 +203,7 @@ inline std::set<std::uint64_t> loadSkipped() {
 inline void saveSkipped(const std::set<std::uint64_t>& ids) {
     if (ids == loadSkipped()) return;
     std::error_code ec;
-    std::filesystem::create_directories("sdmc:/config/SwitchU", ec);
+    std::filesystem::create_directories("sdmc:/config/CardsNX", ec);
     std::ofstream out(kSkipPath, std::ios::trunc);
     char buf[24];
     for (const std::uint64_t id : ids) {

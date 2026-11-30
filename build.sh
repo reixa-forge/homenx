@@ -3,7 +3,7 @@
 set -Eeuo pipefail
 
 # Apply the build number to the environment table
-export HOMENX_BUILD=189
+export HOMENX_BUILD=258-nightly
 
 # Resolve the repository from this script's location.
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -11,12 +11,13 @@ cd "$REPO_ROOT"
 
 # Configuration — override any of these with environment variables.
 export DEVKITPRO="${DEVKITPRO:-/opt/devkitpro}"
-# Some devkitPro installs lack half the portlibs this build needs (libjpeg for
-# libstratosphere, curl's metadata for the overlay). When the default is one of
-# those, prefer the fuller install under the devkitA64 rootfs.
-if [ ! -f "$DEVKITPRO/portlibs/switch/include/jpeglib.h" ] \
-    && [ -f "$HOME/Work/devkita64-rootfs/opt/devkitpro/portlibs/switch/include/jpeglib.h" ]; then
-    export DEVKITPRO="$HOME/Work/devkita64-rootfs/opt/devkitpro"
+# Use the alternate root only if it supplies both required media libraries.
+fallback_devkitpro="$HOME/Work/devkita64-rootfs/opt/devkitpro"
+if { [[ ! -f "$DEVKITPRO/portlibs/switch/include/jpeglib.h" ]] ||
+     [[ ! -f "$DEVKITPRO/portlibs/switch/lib/libavformat.a" ]]; } &&
+   [[ -f "$fallback_devkitpro/portlibs/switch/include/jpeglib.h" ]] &&
+   [[ -f "$fallback_devkitpro/portlibs/switch/lib/libavformat.a" ]]; then
+    export DEVKITPRO="$fallback_devkitpro"
 fi
 export PATH="$HOME/.local/bin:$PATH"
 
@@ -49,6 +50,12 @@ step() {
 command -v xmake >/dev/null || die "xmake is not installed"
 command -v make >/dev/null || die "make is not installed"
 command -v zip >/dev/null || die "zip is not installed"
+command -v cmake >/dev/null || die "cmake is not installed"
+command -v python3 >/dev/null || die "python3 is not installed"
+[[ -f "$DEVKITPRO/portlibs/switch/lib/libavformat.a" ]] ||
+    die "Missing libavformat.a under $DEVKITPRO/portlibs/switch/lib (switch-ffmpeg)"
+[[ -f "$DEVKITPRO/portlibs/switch/include/jpeglib.h" ]] ||
+    die "Missing jpeglib.h under $DEVKITPRO/portlibs/switch/include (switch-libjpeg-turbo)"
 
 # Match the output layout used by the packaging steps below.
 step "Configuring HomeNX"
@@ -63,7 +70,7 @@ rm -f "$RELEASE_DIR/switchu-daemon"
 xmake b switchu-daemon
 
 step "Building HomeNX applications"
-xmake b -j"$JOBS" CardsNX SwitchU HomeNX-Loader Homebrew-Manager SwitchU-Manager
+xmake b -j"$JOBS" CardsNX SwitchU HomeNX-Loader Homebrew-Manager SwitchU-Manager homenx-video homenx-music
 
 step "Building the achievements overlay (Tesla/Ultrahand .ovl)"
 make -C "$REPO_ROOT/projects/achievements" -j"$JOBS"
@@ -77,14 +84,17 @@ xmake install -o "$SD_ROOT" --root
 # Prepare package directories.
 step "Assembling SD-card package"
 
-BIN_DIR="$SD_ROOT/switch/SwitchU/bin"
+BIN_DIR="$SD_ROOT/switch/CardsNX/bin"
 mkdir -p "$BIN_DIR" \
-    "$SD_ROOT/switch/SwitchU/cards" \
-    "$SD_ROOT/switch/SwitchU/lockscreen"
+    "$SD_ROOT/switch/CardsNX/cards" \
+    "$SD_ROOT/switch/CardsNX/lockscreen"
+
+require_file "$SD_ROOT/switch/.overlays/homenx-music.ovl"
+require_file "$SD_ROOT/atmosphere/contents/4200000000484D59/exefs.nsp"
 
 # Build marker used by the updater
-mkdir -p "$SD_ROOT/switch/SwitchU"
-printf 'build %s\n' "$HOMENX_BUILD" > "$SD_ROOT/switch/SwitchU/homenx-build.txt"
+mkdir -p "$SD_ROOT/switch/CardsNX"
+printf 'build %s\n' "$HOMENX_BUILD" > "$SD_ROOT/switch/CardsNX/homenx-build.txt"
 
 # Application renaming for the SD-card layout.
 declare -A APPS=(
@@ -105,14 +115,14 @@ cp -f "$REPO_ROOT/projects/achievements/homenx-achievements.ovl" \
 
 require_dir "$REPO_ROOT/build/cards-romfs"
 cp -a "$REPO_ROOT/build/cards-romfs/." \
-    "$SD_ROOT/switch/SwitchU/cards/"
+    "$SD_ROOT/switch/CardsNX/cards/"
 
 # The lock screen's picture is the user's own (wallpaper.png/.jpg goes here).
 # Ship any default one placed in romfs/lockscreen, but the folder may simply be
 # absent — git keeps no empty directories and CI doesn't have it either.
 if [ -d "$REPO_ROOT/romfs/lockscreen" ]; then
     cp -a "$REPO_ROOT/romfs/lockscreen/." \
-        "$SD_ROOT/switch/SwitchU/lockscreen/"
+        "$SD_ROOT/switch/CardsNX/lockscreen/"
 fi
 
 # Remove obsolete install locations from previous package layouts.
@@ -121,8 +131,8 @@ for old in \
     "switch/HomeNX-Loader" \
     "switch/Homebrew Manager" \
     "switch/CardsNX" \
-    "switch/SwitchU/sounds/sounds" \
-    "switch/SwitchU/i18n/i18n"
+    "switch/CardsNX/sounds/sounds" \
+    "switch/CardsNX/i18n/i18n"
 do
     rm -rf -- "$SD_ROOT/$old"
 done
@@ -135,7 +145,7 @@ Copy the contents of this folder to the root of your Switch SD card
 and merge folders.
 
 Optional lock screen wallpaper: place wallpaper.png or wallpaper.jpg
-in switch/SwitchU/lockscreen/.
+in switch/CardsNX/lockscreen/.
 EOF
 
 # Package the complete SD-card directory.
@@ -145,7 +155,7 @@ rm -f -- "$ZIP_PATH"
 
 (
     cd "$SD_ROOT"
-    zip -qr "$ZIP_PATH" .
+    zip -qr "$ZIP_PATH" . -x 'atmosphere/contents/4200000000484D58' 'atmosphere/contents/4200000000484D58/*'
 )
 
 # Summary.

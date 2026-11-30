@@ -234,7 +234,7 @@ nxui::Vec2 mediaSize(const DiscordService::Line::Media& m) {
 // Profile pictures and server icons, kept on the SD card so a HOME start
 // doesn't download them all again. Discord's links name the picture itself
 // (a new picture gets a new link), so a saved one never goes stale.
-constexpr const char* kAvatarDir = "sdmc:/config/SwitchU/discord_avatars";
+constexpr const char* kAvatarDir = "sdmc:/config/CardsNX/discord_avatars";
 constexpr size_t kAvatarCacheMax = 300;   // files (~5-15 KB each at 64 px)
 constexpr size_t kAvatarCacheKeep = 200;  // left after a clean-up
 constexpr size_t kAvatarMaxBytes = 256u << 10;

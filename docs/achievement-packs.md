@@ -10,7 +10,7 @@ Anyone can write a pack. Put it on the SD card, or send it to this repository so
 
 - Your own: `sdmc:/config/HomeNX/achievements/<title id>.txt`. These win over the ones HomeNX ships.
 - Shipped with HomeNX: `projects/achievements/packs/<title id>.txt` in this repository. They're installed to
-  `sdmc:/switch/SwitchU/achievements/`.
+  `sdmc:/switch/CardsNX/achievements/`.
 
 The file name is the game's title ID in 16 hex digits, for example `0100000000010000.txt` for Super Mario Odyssey.
 A collection (several games in one, like Super Mario 3D All-Stars) has one pack under its own title ID: each game
@@ -39,7 +39,7 @@ c capclear | u8 [main+2E5F000]+12 == 1
 - **id:** letters, digits, `_`, `-` or `.`. Never change an id once a pack is shared, or people lose what they
   earned.
 - **build id:** the start of the game's build ID, in hex. It's the name of that version's cheat file
-  (`atmosphere/contents/<title id>/cheats/<build id>.txt`). HomeNX also writes it to `config/SwitchU/daemon.log`
+  (`atmosphere/contents/<title id>/cheats/<build id>.txt`). HomeNX also writes it to `config/CardsNX/daemon.log`
   ("[achievements] <game>: build ...") when you play a game that has a pack.
 - **type:** `u8`, `u16`, `u32`, `u64` (unsigned), `s8`, `s16`, `s32`, `s64` (signed), `f32` or `f64` (decimals).
 - **address:** where the value is.
@@ -68,5 +68,5 @@ The values achievements need (moons, coins, levels, story flags) are the same va
 - **By searching memory.** Use EdiZon SE or Breeze to find a value as it changes (collect a moon, search again),
   then find a pointer chain to it that survives a restart.
 
-Test a pack: play until the condition is met and watch for the pop-up. Check `config/SwitchU/daemon.log` if
+Test a pack: play until the condition is met and watch for the pop-up. Check `config/CardsNX/daemon.log` if
 nothing happens.

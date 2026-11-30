@@ -28,7 +28,7 @@ constexpr u64 kRetryNs = 1'000'000'000ULL;    // a remount that failed: try agai
 // dk_device.cpp RaiseError), and after a remount every one of them goes
 // through Switch Frame Tap's mitm. One that fails there would crash HOME ~23 s
 // into every boot; with the marker the next HOME start skips the remount.
-constexpr const char* kCrashMarker = "sdmc:/config/SwitchU/remount.try";
+constexpr const char* kCrashMarker = "sdmc:/config/CardsNX/remount.try";
 // Kept for 30 s after the first present on the new swapchain, not just to it:
 // the sysmodule starts its capture once binder geometry came, so the frames
 // right after the remount are the riskiest dequeue/queue calls.
@@ -36,7 +36,7 @@ constexpr u64 kMarkerKeepNs = 30'000'000'000ULL;
 // A HOME crash (qlaunch's place) ends the boot, so the next HOME start is the
 // next boot: a disable that lasted one start would crash every other boot.
 // The marker becomes this file, and while it exists HOME never remounts.
-constexpr const char* kDisabledFile = "sdmc:/config/SwitchU/remount.off";
+constexpr const char* kDisabledFile = "sdmc:/config/CardsNX/remount.off";
 
 ViDisplay g_display{};
 ViLayer g_layer{};

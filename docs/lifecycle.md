@@ -1,0 +1,40 @@
+# HomeNX lifecycle diagnostics
+
+The daemon records the last 128 lifecycle entries in memory. Application state comes from its application session. The HOME foreground event reflects the daemon's ownership notification. A successful applet Start marks the request accepted by Horizon. Loader and NRO execution are separate milestones.
+
+Before a homebrew applet handoff the daemon replaces `config/CardsNX/lifecycle-launch.log` with the recent history and commits the SD card. The companion `homebrew-applet.log` contains launch results and loader checkpoints. Numeric event, component and state values follow the enums in `projects/daemon/src/lifecycle.hpp`. Timestamps are system ticks. The snapshot is fixed size and copying it never holds the lifecycle lock during file I/O.
+
+Resource owners still control their native handles and GPU retirement. The registry, reservations, eviction policy and preparation callbacks are pending. Neither a successful start result nor a missing loader checkpoint establishes memory exhaustion.
+
+## Hardware validation procedure
+
+Use the same firmware, Atmosphère version, sysmodules, title and NRO for baseline and changed builds. Run each scenario after a clean reboot. Record attempts, failures, elapsed times and the final diagnostic checkpoint. Save logs before retrying a freeze.
+
+- Suspend the same game and launch and close the same NRO 20 times. Check that the game resumes and that a failed launch returns to HOME.
+- Repeat HOME and game transitions with music playback and separately with video. Check playback status, responsiveness and clean service closure. Repeat with sleep and wake during HOME, a game and an applet.
+- Run a long session with repeated artwork changes and cancelled launches. Once registry counters are wired, record current and peak bytes and counts by type at the same checkpoints on both builds. Compare how closely counts return to their initial values.
+- Once eviction and reservations are wired, exercise acquisition during eviction, hold a GPU reference across a submitted frame, and inject an allocation failure after reservation. Verify that the referenced entry survives, destruction follows GPU completion and failed reservations release capacity.
+
+### Homebrew applet admission with a game open
+
+The daemon reads Atmosphère's applet resource group after the menu has released its holder. It checks free physical bytes against the target NRO image size and BSS plus an optional runtime reserve, and requires at least one free thread. These are lower bounds. Runtime heaps, graphics, other resource groups, concurrent allocations and service conflicts can still prevent a launch. A missing or unrecognized NRO header leaves only the reserve and minimum nonzero memory check.
+
+The optional SD file `config/CardsNX/applet-resources.conf` takes a decimal runtime reserve in MiB followed by zero or more 16-digit hexadecimal program IDs in release order, separated by whitespace. Choose the reserve from measurements of the intended workload. Include only optional Toolbox modules you are willing to interrupt, with dependents before dependencies. Each eligible ID needs an installed `atmosphere/contents/<id>/toolbox.json`. Core system IDs, the game and the menu takeover host are excluded. The earlier server-profile flag is obsolete.
+
+When headroom is insufficient, the daemon stops one listed running module at a time, waits up to one second to observe its exit and rechecks the pool. Exhausting the list cancels the launch. The daemon attempts restoration in reverse order and logs results in `config/CardsNX/homebrew-applet.log`. Process restart cannot restore network transfers or in-memory module state. A hard reset interrupts restoration. With no policy file the daemon can reject a measured shortage but has no modules eligible for release. If the measurement service is unavailable, the default retains legacy launch behavior and a configured policy fails the preflight.
+
+For a console test, save the game and finish any transfers. Compare a game-open launch with no policy, with a measured reserve and two optional module IDs, and with an intentionally unreachable reserve (e.g. 8192 MiB). For the last case expect HOME to return and previously running modules to be restored. Repeat with one module already stopped and verify it remains stopped. For a successful launch verify restoration, game resume and the before/after headroom entries. Launch once with no game to check the unaffected path.
+
+### Boot, HOME and application launches
+
+HomeNX first checks the applet pool after daemon services and the SD mount are ready, before building the boot catalogue and creating HOME. The HOME policy uses its smallest supported menu heap (96 MiB) plus the optional reserve. If measured headroom is short, the daemon first stops configured optional IDs, then automatically checks enabled third-party modules with `flags/boot2.flag` and stops them one at a time, rechecking the pool after each stop. Core title IDs, the suspended game, and HomeNX are excluded. It restores stopped processes when the HOME holder closes. Stop and restore checkpoints go to the daemon diagnostics. This is a pressure-triggered fallback, not a per-module RAM forecast: it can interrupt transfers or other in-memory work, and third-party modules without an active boot flag are not candidates. If the pool remains too short after the bounded preparation window, HomeNX refuses to create its HOME holder rather than launching into a known resource shortage. A failed boot preflight defers the catalogue until the menu reports ready. The menu also checks available memory before requesting its heap. Subsequent HOME holders run the same preflight.
+
+Games, installed forwarders and application-mode homebrew hosts share ApplicationSession::launch. After releasing a previous title and before save-data preparation or application creation, the daemon checks the application pool. When a game yields to HOME, the daemon samples the change in pool usage since preflight. It retains the highest observed delta for up to 32 titles in RAM for the current boot. A repeat launch uses this estimate plus the reserve. On first launch only the configured reserve, nonzero free memory and an available thread can be checked. The estimate includes concurrent pool users and may miss a title's peak. AM remains responsible for actually granting resources.
+
+The files `config/CardsNX/home-resources.conf` and `config/CardsNX/application-resources.conf` use the applet policy format above. They are independent because HOME and games draw from different pools. A module that occupies a different pool may release no usable memory for the target. IDs in these files are stopped only on measured shortage.
+
+For sysmodules that conflict with the HOME replacement even when RAM is available, `config/CardsNX/home-suspend.conf` is an explicit, one-ID-per-line list of optional Atmosphere title IDs (16 hexadecimal digits). The daemon stops these modules before creating the HomeNX menu holder and restarts them in reverse order when that holder closes or creation fails. Each listed module must have `atmosphere/contents/<id>/toolbox.json`; core/system IDs, the suspended game, and HomeNX's takeover host are rejected. Stop requests and exit waits are bounded. A restart cannot recover a transfer or other in-memory module state. The file is empty/absent by default, so no third-party sysmodule is stopped unless the owner adds it.
+
+With no policy files, measurement runs automatically and no optional module is selected for termination.
+
+Check `config/CardsNX/diagnostic-daemon.log` for daemon/RESOURCE at boot, game launch, HOME and installed-forwarder launch. Compare two launches of the same game with a HOME transition during the first. Test an unattainable application reserve with no module IDs and confirm launch fails before application creation. Test an unattainable HOME reserve with no IDs and confirm HOME still attempts to open. Remove the test policies before normal use. HomeNX cannot influence allocations before the daemon starts, or reserve RAM on behalf of arbitrary games.

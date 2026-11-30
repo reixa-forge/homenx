@@ -1,7 +1,7 @@
 // HomeNX Achievements: a Tesla/Ultrahand overlay. Over a game it shows that
 // game's achievements (switchu/achievements.hpp: milestones from its play data)
 // and how far along each is, then the ones across every game. HOME (CardsNX)
-// keeps what's earned (config/SwitchU/achievements.txt) and says the new ones.
+// keeps what's earned (config/CardsNX/achievements.txt) and says the new ones.
 #include <bit> // libtesla uses std::bit_cast without including it
 
 #define TESLA_INIT_IMPL

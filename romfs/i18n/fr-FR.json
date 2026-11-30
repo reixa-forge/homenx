@@ -581,7 +581,7 @@
     "error_title": "Erreur de widget",
     "save_error": "La modification du widget n’a pas pu être enregistrée.",
     "no_assets_title": "Aucune image de widget",
-    "no_assets_desc": "Ajoutez des fichiers PNG, JPG, WebP ou GIF dans sdmc:/config/SwitchU/widgets/assets/ ou dans le dossier widgets du thème actif."
+    "no_assets_desc": "Ajoutez des fichiers PNG, JPG, WebP ou GIF dans sdmc:/config/CardsNX/widgets/assets/ ou dans le dossier widgets du thème actif."
   },
   "controller_test": {
     "title": "Test des manettes",

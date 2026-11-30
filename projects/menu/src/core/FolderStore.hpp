@@ -59,9 +59,9 @@ inline std::uint64_t firstCoverTitleId(const Folder& folder) {
 
 class FolderStore final {
 public:
-    static constexpr const char* kPath = "sdmc:/config/SwitchU/folders.json";
-    static constexpr const char* kTempPath = "sdmc:/config/SwitchU/folders.tmp";
-    static constexpr const char* kBackupPath = "sdmc:/config/SwitchU/folders.bak";
+    static constexpr const char* kPath = "sdmc:/config/CardsNX/folders.json";
+    static constexpr const char* kTempPath = "sdmc:/config/CardsNX/folders.tmp";
+    static constexpr const char* kBackupPath = "sdmc:/config/CardsNX/folders.bak";
 
     bool load();
     bool save() const;

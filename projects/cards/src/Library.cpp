@@ -9,6 +9,9 @@
 #include <switchu/time_budget.hpp>
 #include <switchu/tls_roots.hpp>
 #include "homebrew/HomebrewStore.hpp"
+#include <switchu/homebrew_playtime.hpp>
+#include <iomanip>
+#include <sstream>
 #ifdef SWITCHU_MENU
 #include "smi_commands.hpp"
 #include "themeshop/ThemeHttp.hpp"
@@ -53,8 +56,8 @@ ArtworkReadStats takeArtworkReadStats() {
 }
 namespace {
 
-constexpr const char* kCacheDir = "sdmc:/config/SwitchU/cards";
-constexpr const char* kSettings = "sdmc:/config/SwitchU/settings.json";
+constexpr const char* kCacheDir = "sdmc:/config/CardsNX/cards";
+constexpr const char* kSettings = "sdmc:/config/CardsNX/home.json";
 constexpr const char* kSteamGridDb = "https://www.steamgriddb.com/api/v2";
 constexpr const char* kNextendo = "https://nextendo.network";
 
@@ -515,7 +518,7 @@ bool playTotals(AccountUidLike user, std::map<std::uint64_t, PlayTotal>& out, co
     // Asleep isn't play (pdm counts it): the spans the daemon writes in sleep.log come off.
     std::vector<std::pair<std::uint64_t, std::uint64_t>> slept;
     {
-        std::ifstream in("sdmc:/config/SwitchU/sleep.log");
+        std::ifstream in("sdmc:/config/CardsNX/sleep.log");
         char what = 0;
         unsigned long long at = 0, from = 0;
         while (in >> what >> at) {
@@ -608,6 +611,55 @@ bool playTotals(AccountUidLike user, std::map<std::uint64_t, PlayTotal>& out, co
     return finish(true); // (a session still open at the end isn't counted, as there)
 }
 
+namespace {
+struct PlayLogTotal {
+    std::uint64_t nanoseconds = 0;
+    std::uint64_t last = 0;
+    std::uint64_t launches = 0;
+};
+// The homebrew play log, added up: .nro paths, and "title:<id>" for software HOME's daemon counted.
+std::map<std::string, PlayLogTotal> readPlayLog() {
+    std::map<std::string, PlayLogTotal> totals;
+    std::ifstream log(switchu::homebrew::kPlayLog);
+    std::string line;
+    while (std::getline(log, line)) {
+        std::istringstream entry(line);
+        std::uint64_t duration = 0, last = 0;
+        bool launch = false;
+        std::string path;
+        if (!(entry >> duration >> last >> launch >> std::quoted(path)))
+            continue;
+        auto& total = totals[path];
+        total.nanoseconds += duration;
+        total.last = std::max(total.last, last);
+        total.launches += launch;
+    }
+    return totals;
+}
+} // namespace
+
+std::map<std::uint64_t, LoggedPlay> loggedTitlePlay() {
+    std::map<std::uint64_t, LoggedPlay> out;
+    for (const auto& [key, t] : readPlayLog()) {
+        if (key.rfind("title:", 0) != 0) continue;
+        const std::uint64_t id = std::strtoull(key.c_str() + 6, nullptr, 16);
+        if (!id) continue;
+        out[id] = {t.nanoseconds / 1'000'000'000ULL, t.last, static_cast<std::uint32_t>(t.launches)};
+    }
+    return out;
+}
+
+void loadHomebrewPlaytime(std::vector<Game>& apps) {
+    const auto totals = readPlayLog();
+    for (Game& app : apps) {
+        if (const auto it = totals.find(app.path); it != totals.end()) {
+            app.playSeconds = it->second.nanoseconds / 1'000'000'000ULL;
+            app.lastPlayed = it->second.last;
+            app.launches = it->second.launches;
+        }
+    }
+}
+
 std::vector<Game> listHomebrew() {
     std::vector<Game> apps;
     for (HomebrewApp& hb : scanHomebrew("sdmc:/switch/CardsNX/CardsNX.nro", false)) {
@@ -645,6 +697,7 @@ std::vector<Game> listHomebrew() {
         return 4;
     };
     std::stable_sort(apps.begin(), apps.end(), [&](const Game& a, const Game& b) { return pin(a) < pin(b); });
+    loadHomebrewPlaytime(apps);
     return apps;
 }
 
@@ -859,7 +912,7 @@ std::string systemIconPath(const std::string& action) {
     for (const auto& [a, file] : kHomeNX)
         if (action == a)
 #ifdef SWITCHU_MENU
-            return std::string("sdmc:/switch/SwitchU/icons/") + file + ".png";
+            return std::string("sdmc:/switch/CardsNX/icons/") + file + ".png";
 #else
             return std::string("romfs:/icons/hx/") + file + ".png"; // copied from HomeNX's at build
 #endif
@@ -1113,10 +1166,10 @@ std::string makeBugReport(const std::string& info) {
         std::string data(static_cast<size_t>(std::min(size, most)), '\0');
         if (in.read(data.data(), static_cast<std::streamsize>(data.size()))) files.emplace_back(name, std::move(data));
     };
-    for (const char* log : {"daemon", "menu"}) add(std::string("sdmc:/config/SwitchU/") + log + ".log", std::string(log) + ".log");
+    for (const char* log : {"daemon", "menu"}) add(std::string("sdmc:/config/CardsNX/") + log + ".log", std::string(log) + ".log");
     for (const char* log : {"start", "perf", "perf.old", "net"})
         add(std::string("sdmc:/config/CardsNX/") + log + ".log", std::string("cardsnx-") + log + ".log");
-    add("sdmc:/config/SwitchU/sleep.log", "sleep.log");
+    add("sdmc:/config/CardsNX/sleep.log", "sleep.log");
     for (const std::string& p : newestFiles("sdmc:/atmosphere/crash_reports", 4))
         add(p, "crash_reports/" + std::filesystem::path(p).filename().string());
     for (const std::string& p : newestFiles("sdmc:/atmosphere/fatal_errors", 3))
@@ -1274,6 +1327,39 @@ std::vector<std::uint8_t> albumBytes(const AlbumShot& shot, bool thumbnail) {
     capsaExit();
     out.resize(R_SUCCEEDED(rc) && size <= out.size() ? size : 0);
     return out;
+}
+
+// A video in the console's memory has no file the player can open: the Album service hands it
+// over as a stream, read in 256 KB pieces (its rule) into one file on the SD card, used again for
+// the next one. Empty: it couldn't be read.
+std::string albumVideoFile(const AlbumShot& shot) {
+    if (!shot.path.empty()) return shot.path;
+    if (!shot.inService || !shot.video || R_FAILED(capsaInitialize())) return {};
+    CapsAlbumFileId id;
+    std::memcpy(&id, shot.id.data(), sizeof(id));
+    const std::string path = "sdmc:/config/CardsNX/cache/album-video.mp4";
+    bool ok = false;
+    u64 stream = 0, size = 0;
+    if (R_SUCCEEDED(capsaOpenAlbumMovieStream(&stream, &id))) {
+        std::error_code ec;
+        std::filesystem::create_directories("sdmc:/config/CardsNX/cache", ec);
+        FILE* f = R_SUCCEEDED(capsaGetAlbumMovieStreamSize(stream, &size)) && size > 0 ? std::fopen(path.c_str(), "wb") : nullptr;
+        if (f) {
+            constexpr u64 kPiece = 0x40000;
+            std::vector<std::uint8_t> piece(kPiece);
+            ok = true;
+            for (u64 at = 0; ok && at < size; at += kPiece) {
+                u64 got = 0;
+                const size_t n = static_cast<size_t>(std::min(kPiece, size - at)); // (past the end it's zeros)
+                ok = R_SUCCEEDED(capsaReadMovieDataFromAlbumMovieReadStream(stream, static_cast<s64>(at), piece.data(), kPiece, &got))
+                  && std::fwrite(piece.data(), 1, n, f) == n;
+            }
+            ok = std::fclose(f) == 0 && ok;
+        }
+        capsaCloseAlbumMovieStream(stream);
+    }
+    capsaExit();
+    return ok ? path : std::string();
 }
 
 std::string albumPictureFile(const AlbumShot& shot) {

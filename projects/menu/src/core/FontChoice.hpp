@@ -4,7 +4,7 @@
 
 // HomeNX's extra fonts (romfs/fonts, SIL OFL 1.1: FONTS.txt there). What HOME,
 // Discord in HOME and the Discord overlay use is one file name each in
-// sdmc:/config/SwitchU/font_<which>.txt ("" = their usual font). The overlay
+// sdmc:/config/CardsNX/font_<which>.txt ("" = their usual font). The overlay
 // reads font_overlay.txt itself.
 namespace fontchoice {
 
@@ -31,7 +31,7 @@ inline constexpr Font kFonts[] = {
 };
 
 inline std::string configPath(const char* which) {
-    return std::string("sdmc:/config/SwitchU/font_") + which + ".txt";
+    return std::string("sdmc:/config/CardsNX/font_") + which + ".txt";
 }
 
 inline std::string chosen(const char* which) {

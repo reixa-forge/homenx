@@ -17,7 +17,7 @@ int main()
                                             Entry::Appearance, Entry::Info, Entry::More, Entry::Delete}));
         assert((entries(Level::Appearance, c) == V{Entry::Rename, Entry::CardPicture, Entry::BackgroundPicture,
                                                    Entry::TitlePicture, Entry::IconPicture, Entry::DownloadPictures}));
-        assert((entries(Level::Info, c) == V{Entry::AboutGame, Entry::Note, Entry::CopyMusic}));
+        assert((entries(Level::Info, c) == V{Entry::AboutGame, Entry::Achievements, Entry::Note, Entry::CopyMusic}));
         assert((entries(Level::More, c) == V{Entry::SearchGames, Entry::Hide}));
         assert(entries(Level::MoveTo, c).empty());
         c.hasUpdate = true; c.canClose = true;
@@ -33,6 +33,8 @@ int main()
         assert(entries(Level::Info, c) == V{Entry::Note});
         V t = entries(Level::Top, c); // (Info… has one: Note in its place)
         assert(count(t, Entry::Info) == 0 && count(t, Entry::Note) == 1 && count(t, Entry::Details) == 1);
+        c.hasPath = true; // a .nro: More… gets Open in applet mode
+        assert((entries(Level::More, c) == V{Entry::OpenApplet, Entry::SearchGames, Entry::Hide}));
     }
     {
         Card c; c.get = true; c.installed = false;
@@ -53,7 +55,7 @@ int main()
         Card c;
         c.get = m & 1; c.installed = m & 2; c.game = m & 4; c.homebrew = m & 8; c.hasId = m & 16;
         c.hasUpdate = m & 32; c.canClose = m & 64; c.showDetails = m & 128; c.canPanel = m & 256;
-        c.deletable = m & 512;
+        c.deletable = m & 512; c.hasPath = c.homebrew && c.hasUpdate;
         V top = entries(Level::Top, c);
         assert(top.size() <= 11); // (Play, then at most 10: five rows of two, none shrunk)
         assert(count(top, Entry::Details) == (c.showDetails ? 1 : 0));

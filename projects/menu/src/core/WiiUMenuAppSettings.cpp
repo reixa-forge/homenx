@@ -1,3 +1,4 @@
+#include <switchu/recovery.hpp>
 #include <switchu/lock_password.hpp>
 #include <switchu/lock_picture.hpp>
 #include "WiiUMenuApp.hpp"
@@ -494,7 +495,7 @@ void WiiUMenuApp::createSettings() {
     });
     m_settings->onLockPicture([this]() { openLockPicturePicker(); });
     m_settings->onLockPassword([this]() {
-        if (!lockScreenOn()) std::ofstream("sdmc:/config/SwitchU/lock_screen") << "1"; // a password needs the lock screen
+        if (!lockScreenOn()) std::ofstream("sdmc:/config/CardsNX/lock_screen") << "1"; // a password needs the lock screen
         showLockScreen(false, true);
     });
 #ifdef SWITCHU_MENU // (the app list is HOME's)
@@ -902,8 +903,8 @@ void WiiUMenuApp::showDiagnostics() {
         body += std::string(i ? ", " : " ") + kWork[i] + " "
                 + std::to_string(std::max(m_workWorst[i], m_workWorstBefore[i]) / 1000);
     for (const char* tag : {"[clock]", "[mii]", "[news]", "[press]", "[text-cache] maintenance done"})
-        for (const std::string& line : logTail("sdmc:/config/SwitchU/menu.log", tag, 2)) body += "\n" + line;
-    const auto overlay = logTail("sdmc:/config/SwitchU/discord_overlay.log", "", 5);
+        for (const std::string& line : logTail("sdmc:/config/CardsNX/menu.log", tag, 2)) body += "\n" + line;
+    const auto overlay = logTail("sdmc:/config/CardsNX/discord_overlay.log", "", 5);
     body += "\nOverlay:" + std::string(overlay.empty() ? " no log yet (open it with L+ZL in a game)" : "");
     for (const std::string& line : overlay) body += "\n  " + line;
     m_audio.playSfx(Sfx::ModalShow);
@@ -913,6 +914,7 @@ void WiiUMenuApp::showDiagnostics() {
 }
 
 void WiiUMenuApp::openDiscordPanel() {
+    if (switchu::recovery::enabled()) return;
     if (m_editMode || (m_dialog && m_dialog->isActive()) ||
         (m_userSelect && m_userSelect->isActive()) ||
         (m_quickSettings && m_quickSettings->isActive()))
@@ -1588,7 +1590,7 @@ void WiiUMenuApp::showDetailScreen(std::vector<ListDetailScreen::Entry> entries,
 // News HomeNX has shown, one news_id per line (the console's own "read" flag
 // isn't written by HomeNX).
 namespace {
-constexpr const char* kNewsReadPath = "sdmc:/config/SwitchU/news_read.txt";
+constexpr const char* kNewsReadPath = "sdmc:/config/CardsNX/news_read.txt";
 }
 
 std::set<std::string> WiiUMenuApp::readNewsReadList() const {
@@ -1602,7 +1604,7 @@ std::set<std::string> WiiUMenuApp::readNewsReadList() const {
 void WiiUMenuApp::markNewsRead(const std::string& id) {
     if (id.empty()) return;
     std::error_code ec;
-    std::filesystem::create_directories("sdmc:/config/SwitchU", ec);
+    std::filesystem::create_directories("sdmc:/config/CardsNX", ec);
     std::ofstream(kNewsReadPath, std::ios::app) << id << '\n';
 }
 
@@ -1839,10 +1841,10 @@ void WiiUMenuApp::openNroPicker(const std::string& title, const std::string& cur
 }
 
 // Settings > HomeNX > Lock screen picture (both looks): HomeNX's own, a picture
-// in sdmc:/switch/SwitchU/lockscreen/, or one of the newest screenshots.
+// in sdmc:/switch/CardsNX/lockscreen/, or one of the newest screenshots.
 void WiiUMenuApp::openLockPicturePicker() {
     auto& i18n = nxui::I18n::instance();
-    const std::string dir = "sdmc:/switch/SwitchU/lockscreen";
+    const std::string dir = "sdmc:/switch/CardsNX/lockscreen";
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
     const std::string current = switchu::lockpicture::get();
@@ -1874,7 +1876,7 @@ void WiiUMenuApp::openLockPicturePicker() {
     plain.title = i18n.tr("lock.picture_default", "HomeNX's own");
     plain.listName = plain.title + (current.empty() ? inUse : std::string());
     plain.body = i18n.tr("lock.picture_hint",
-                         "Put .png or .jpg pictures in sdmc:/switch/SwitchU/lockscreen/, or take a screenshot, to choose one here.");
+                         "Put .png or .jpg pictures in sdmc:/switch/CardsNX/lockscreen/, or take a screenshot, to choose one here.");
     plain.actionHint = hint;
     plain.onActivate = [choose]() { choose(std::string()); };
     entries.push_back(plain);
@@ -1893,10 +1895,10 @@ void WiiUMenuApp::openLockPicturePicker() {
 }
 
 // Settings > HomeNX > Custom button icon: the app's own icon, or any picture
-// in sdmc:/switch/SwitchU/custom_icons/.
+// in sdmc:/switch/CardsNX/custom_icons/.
 void WiiUMenuApp::openCustomButtonIconPicker() {
     auto& i18n = nxui::I18n::instance();
-    const std::string dir = "sdmc:/switch/SwitchU/custom_icons";
+    const std::string dir = "sdmc:/switch/CardsNX/custom_icons";
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
     auto choose = [this](const std::string& image) {
@@ -1918,7 +1920,7 @@ void WiiUMenuApp::openCustomButtonIconPicker() {
     own.listName = i18n.tr("custom.icon_app", "The app's own icon");
     own.title = own.listName;
     own.body = i18n.tr("custom.icon_hint",
-                       "Put .png or .jpg pictures in sdmc:/switch/SwitchU/custom_icons/ to use them instead.");
+                       "Put .png or .jpg pictures in sdmc:/switch/CardsNX/custom_icons/ to use them instead.");
     own.actionHint = i18n.tr("custom.choose_hint", "Press A to choose");
     own.onActivate = [choose]() { choose(std::string()); };
     entries.push_back(own);
@@ -2131,8 +2133,8 @@ void WiiUMenuApp::checkHomeNXUpdate() {
 void WiiUMenuApp::startHomeNXUpdate() {
     if (!loaderReadyOrExplain()) return;
     std::error_code ec;
-    std::filesystem::create_directories("sdmc:/config/SwitchU/update", ec);
-    std::ofstream("sdmc:/config/SwitchU/update/autostart") << "1";
+    std::filesystem::create_directories("sdmc:/config/CardsNX/update", ec);
+    std::ofstream("sdmc:/config/CardsNX/update/autostart") << "1";
     leaveThen([this] {
         m_launcher.launchNro("sdmc:/switch/NXToggle/NXToggle.nro",
                              homebrewHostTitleId(), activeProfileUid());

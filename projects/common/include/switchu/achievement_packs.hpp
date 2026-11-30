@@ -47,7 +47,7 @@ struct Pack {
 };
 
 // Where packs are: anyone's own first, then the ones HomeNX ships.
-inline constexpr const char* kDirs[] = {"sdmc:/config/HomeNX/achievements/", "sdmc:/switch/SwitchU/achievements/"};
+inline constexpr const char* kDirs[] = {"sdmc:/config/HomeNX/achievements/", "sdmc:/switch/CardsNX/achievements/"};
 
 inline std::string trim(const std::string& s) {
     size_t a = 0, b = s.size();

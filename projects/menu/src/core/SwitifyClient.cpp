@@ -63,8 +63,8 @@ bool isJpeg(const std::vector<std::uint8_t>& bytes) {
 
 void writeFileAtomically(const std::string& path, const std::vector<std::uint8_t>& bytes) {
     mkdir("sdmc:/config", 0755);
-    mkdir("sdmc:/config/SwitchU", 0755);
-    mkdir("sdmc:/config/SwitchU/cache", 0755);
+    mkdir("sdmc:/config/CardsNX", 0755);
+    mkdir("sdmc:/config/CardsNX/cache", 0755);
     mkdir(kOwnCoverCacheDir, 0755);
     const std::string temporary = path + ".tmp";
     {

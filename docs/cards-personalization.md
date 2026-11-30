@@ -20,7 +20,7 @@ same wallpaper rotation selection.
   screen to always use custom wallpaper. Artwork loads on
   the existing workers and is kept while the screen is locked.
 - **Wallpapers:** Settings > Lock screen > Choose wallpapers to shuffle lists
-  images in `config/CardsNX/backgrounds`, `switch/SwitchU/lockscreen`, and the
+  images in `config/CardsNX/backgrounds`, `switch/CardsNX/lockscreen`, and the
   newest 100 screenshots, plus previously selected images. Toggle as many as
   desired (up to 256) and choose Done. Each new lock chooses a usable selected
   image, avoiding the previous image when alternatives exist. Missing files are
@@ -46,8 +46,8 @@ same wallpaper rotation selection.
   deleted directly by the frontend.
 
 Settings are in `config/CardsNX/settings.json`. The shared lock-screen selection
-uses `config/SwitchU/lock_pictures.txt` and `lock_picture_shuffle`; milestones
-turned off leave `config/SwitchU/achievement_milestones_off`.
+uses `config/CardsNX/lock_pictures.txt` and `lock_picture_shuffle`; milestones
+turned off leave `config/CardsNX/achievement_milestones_off`.
 
 When locking is enabled, waking during a game launches the menu in an explicit
 wake-lock mode after foreground ownership is confirmed. Sleep does not create a

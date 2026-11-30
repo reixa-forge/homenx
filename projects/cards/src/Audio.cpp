@@ -1,5 +1,8 @@
 #include "Audio.hpp"
 #include "GameMusic.hpp"
+#ifdef HOMENX_NATIVE_YOUTUBE
+#include "pcm_output.hpp"
+#endif
 
 #include <SDL2/SDL.h>
 #include <SDL2/SDL_mixer.h>
@@ -21,7 +24,7 @@
 namespace cards {
 namespace {
 
-constexpr const char* kSounds = "sdmc:/switch/SwitchU/sounds/wiiu";
+constexpr const char* kSounds = "sdmc:/switch/CardsNX/sounds/wiiu";
 std::atomic<bool> g_trackEnded{false};
 
 void onTrackEnded() { g_trackEnded = true; } // SDL_mixer's thread: just a flag
@@ -105,6 +108,9 @@ void fft(std::vector<std::complex<float>>& a) { // in place, radix 2
 }
 
 void onMixed(void*, Uint8* stream, int len) {
+#ifdef HOMENX_NATIVE_YOUTUBE
+    switube::native::pcm::mix(reinterpret_cast<Sint16*>(stream), len / (2 * sizeof(Sint16)));
+#endif
     if (armGetSystemTick() - g_vizWantedTick.load(std::memory_order_relaxed) > armNsToTicks(500'000'000ULL)) {
         std::lock_guard<std::mutex> lk(g_vizMu);
         g_vizCount = 0; // (nothing old shown when the bars come back)
@@ -312,6 +318,12 @@ void Audio::opened() {
     m_quietCheckTick = armGetSystemTick();
     Mix_Volume(-1, MIX_MAX_VOLUME * m_soundVolume / 100);
     Mix_HookMusicFinished(onTrackEnded);
+#ifdef HOMENX_NATIVE_YOUTUBE
+    int rate = 0, channels = 0;
+    Uint16 format = 0;
+    if (Mix_QuerySpec(&rate, &format, &channels) && format == AUDIO_S16SYS && channels == 2)
+        switube::native::pcm::setOutputRate(rate);
+#endif
     Mix_SetPostMix(onMixed, nullptr);
     rescan();
     setMusic(m_music, m_volume); // (as HOME asked meanwhile)
@@ -414,6 +426,9 @@ void Audio::stop() {
     if (m_trackJob.valid()) m_trackJob.wait();
     Mix_HookMusicFinished(nullptr);
     Mix_SetPostMix(nullptr, nullptr);
+#ifdef HOMENX_NATIVE_YOUTUBE
+    switube::native::pcm::setOutputRate(0);
+#endif
     Mix_HaltMusic();
     Mix_HaltChannel(-1);
     if (m_current) Mix_FreeMusic(m_current);
@@ -673,7 +688,7 @@ void Audio::fadeOut(int ms) {
 }
 
 bool Audio::paused() const {
-    return !m_open || !m_isPlaying || m_userPaused;
+    return !m_open || !m_isPlaying || m_userPaused || m_sysPaused;
 }
 
 void Audio::togglePause() {

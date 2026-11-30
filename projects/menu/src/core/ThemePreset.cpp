@@ -99,7 +99,7 @@ std::string normalizeThemeId(const char* prefix, const std::string& value) {
 #ifdef SWITCHU_HOMEBREW
 static constexpr const char* kBuiltInThemesDir = "romfs:/themes";
 #else
-static constexpr const char* kBuiltInThemesDir = "sdmc:/switch/SwitchU/themes";
+static constexpr const char* kBuiltInThemesDir = "sdmc:/switch/CardsNX/themes";
 #endif
 
 static constexpr const char* kDefaultSharedSoundPreset = "wiiu";
@@ -674,8 +674,8 @@ const std::vector<ThemePreset>& ThemePreset::builtInPresets() {
     return presets;
 }
 
-static constexpr const char* kUserPresetsPath = "sdmc:/config/SwitchU/theme_presets.ini";
-static constexpr const char* kInstalledThemesDir = "sdmc:/config/SwitchU/themes";
+static constexpr const char* kUserPresetsPath = "sdmc:/config/CardsNX/theme_presets.ini";
+static constexpr const char* kInstalledThemesDir = "sdmc:/config/CardsNX/themes";
 
 std::vector<ThemePreset> ThemePreset::loadUserPresets() {
     std::vector<ThemePreset> result;
@@ -777,7 +777,7 @@ bool ThemePreset::saveUserPresets(const std::vector<ThemePreset>& presets) {
     std::error_code ec;
     std::filesystem::create_directory("sdmc:/config", ec);
     ec.clear();
-    std::filesystem::create_directory("sdmc:/config/SwitchU", ec);
+    std::filesystem::create_directory("sdmc:/config/CardsNX", ec);
 
     std::ofstream f(kUserPresetsPath, std::ios::trunc);
     if (!f.is_open()) return false;

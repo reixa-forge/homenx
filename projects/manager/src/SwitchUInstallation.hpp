@@ -51,9 +51,9 @@ public:
     static constexpr const char* kOverrideDirOff =
         "sdmc:/atmosphere/contents/0100000000001000-homenx-off";
     static constexpr const char* kMenuMain =
-        "sdmc:/switch/SwitchU/bin/menu/main";
+        "sdmc:/switch/CardsNX/bin/menu/main";
     static constexpr const char* kMenuNpdm =
-        "sdmc:/switch/SwitchU/bin/menu/main.npdm";
+        "sdmc:/switch/CardsNX/bin/menu/main.npdm";
 
     InstallationSnapshot inspect() const;
     ToggleResult setEnabled(bool enabled) const;

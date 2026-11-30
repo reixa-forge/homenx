@@ -24,7 +24,7 @@ void exitWindow();
 // main(), before app.initialize(): hands the window to nxui's GpuDevice,
 // installs the turn hook and starts the request watcher - unless remounts are
 // off: a HOME that crashed during or within 30 s of a remount leaves
-// sdmc:/config/SwitchU/remount.try, which the next start turns into
+// sdmc:/config/CardsNX/remount.try, which the next start turns into
 // remount.off; while remount.off exists HOME never remounts (delete it to
 // turn remounts back on).
 void startRemountWatch();

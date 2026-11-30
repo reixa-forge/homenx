@@ -19,7 +19,7 @@ inline constexpr const char* kExefsPath =
     "sdmc:/atmosphere/contents/4200000000535754/exefs.nsp";
 inline constexpr const char* kArtworkUrlPath = "sdmc:/config/Switify/current-artwork-url";
 inline constexpr const char* kArtworkCacheDir = "sdmc:/config/Switify/artwork-cache";
-inline constexpr const char* kOwnCoverCacheDir = "sdmc:/config/SwitchU/cache/switify";
+inline constexpr const char* kOwnCoverCacheDir = "sdmc:/config/CardsNX/cache/switify";
 
 enum class IpcCommand : std::uint32_t {
     GetStatus = 2,

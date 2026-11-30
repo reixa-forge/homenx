@@ -14,7 +14,7 @@
 #include <ctime>
 
 namespace {
-constexpr const char* kWallpaper = "sdmc:/switch/SwitchU/lockscreen/wallpaper.png";
+constexpr const char* kWallpaper = "sdmc:/switch/CardsNX/lockscreen/wallpaper.png";
 
 // Let this many frames be presented *before* we touch the SD card for the
 // wallpaper.
@@ -150,7 +150,7 @@ void LockScreen::loadWallpaper(nxui::GpuDevice& gpu, nxui::Renderer& renderer) {
     // letting it go at unlock would put a decode in front of every wake.
     if (m_wallpaperFor.empty() || !load(m_wallpaperFor))
         if (!load(kWallpaper))
-            load("sdmc:/switch/SwitchU/lockscreen/wallpaper.jpg");
+            load("sdmc:/switch/CardsNX/lockscreen/wallpaper.jpg");
     m_wallpaperLoaded = true;
 }
 

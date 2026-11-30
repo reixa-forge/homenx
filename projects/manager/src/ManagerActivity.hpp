@@ -36,13 +36,15 @@ private:
         std::shared_ptr<nxui::Label> label;
     };
 
+    // kind: 0 filled with the blue, 1 raised plain, 2 nothing drawn (drawDecor draws what it is)
     ButtonView createButton(const nxui::Rect& rect, const std::string& text,
-                            std::function<void()> action);
+                            std::function<void()> action, int kind = 0);
     void refreshState();
     void refreshPresentation();
     void requestToggle();
     void performPendingToggle();
-    void requestHomeStyle();
+    void requestLook(int style, int layout);
+    float focusRadius(const nxui::Widget* w) const;
     void requestReboot();
     void rebootNow();
     void requestUpdate();
@@ -65,10 +67,7 @@ private:
     InstallationState m_runtimeState = InstallationState::Missing;
 
     std::shared_ptr<nxui::Widget> m_backdrop; // animated background
-    std::shared_ptr<nxui::GlassPanel> m_heroCard;   // the on/off state and its button
-    std::shared_ptr<nxui::GlassPanel> m_updateCard;
-    std::shared_ptr<nxui::GlassPanel> m_infoCard;
-    std::shared_ptr<nxui::Widget> m_decor;    // power ring, icons, version pill
+    std::shared_ptr<nxui::Widget> m_decor;    // the cards, the power button, the look tiles, icons
     std::shared_ptr<nxui::Label> m_updateInfoLabel;
     nxui::Texture m_appIcon;
     nxui::Color m_stateColor{0.55f, 0.6f, 0.68f, 1.f}; // green on, slate off, amber unknown
@@ -81,9 +80,11 @@ private:
     std::shared_ptr<nxui::Label> m_helpLabel;
     ButtonView m_toggleButton;
     ButtonView m_updateButton;
-    ButtonView m_styleButton;   // Home screen: HomeNX or CardsNX
-    bool m_cardsStyle = false;  // what sdmc:/config/SwitchU/frontend.txt says
-    bool m_styleChanged = false;
+    // CardsNX's look: Style (Default, Material 3, Soft, Snow) and Layout (Default, Halo), kept
+    // in CardsNX's own settings; the buttons are its tiles (4 styles, then 2 layouts).
+    ButtonView m_lookButtons[6];
+    int m_lookStyle = 0, m_lookLayout = 0;
+    bool m_lookChanged = false;
     ButtonView m_rebootButton;
     ButtonView m_laterButton;
     std::shared_ptr<OverlayDialog> m_dialog;

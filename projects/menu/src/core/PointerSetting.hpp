@@ -2,10 +2,10 @@
 #include <cstdio>
 
 // Settings > HomeNX > Pointer (L3): 0 off, 1 motion (gyro), 2 left stick, in
-// sdmc:/config/SwitchU/pointer_mode.txt. Motion is what HOME always did.
+// sdmc:/config/CardsNX/pointer_mode.txt. Motion is what HOME always did.
 namespace pointersetting {
 
-inline constexpr const char* kPath = "sdmc:/config/SwitchU/pointer_mode.txt";
+inline constexpr const char* kPath = "sdmc:/config/CardsNX/pointer_mode.txt";
 
 inline int read() {
     int mode = 1;

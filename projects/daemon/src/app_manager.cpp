@@ -1,10 +1,27 @@
 #include "app_manager.hpp"
+#include "launch_resources.hpp"
+#include "lifecycle.hpp"
 
 #include <switchu/control_cache.hpp>
 #include <switchu/file_log.hpp>
 
 namespace switchu::daemon::app {
 namespace {
+
+void publishLifecycle(SessionState state, std::uint32_t detail = 0) {
+    using lifecycle::State;
+    State mapped = State::Unloaded;
+    switch (state) {
+        case SessionState::Idle: mapped = State::Unloaded; break;
+        case SessionState::Created: mapped = State::Loading; break;
+        case SessionState::Started: case SessionState::Foreground: mapped = State::Active; break;
+        case SessionState::Suspended: mapped = State::Suspended; break;
+        case SessionState::Terminating: mapped = State::Releasing; break;
+        case SessionState::Error: mapped = State::Unloaded; break;
+    }
+    lifecycle::manager().transition(lifecycle::Component::Application, mapped,
+                                    armGetSystemTick(), detail);
+}
 
 constexpr std::uint64_t kGracefulExitTimeoutNs = 15'000'000'000ULL;
 constexpr std::uint64_t kShutdownExitTimeoutNs = 5'000'000'000ULL;
@@ -143,11 +160,13 @@ void ApplicationSession::closeAccessor() {
     if (appletApplicationActive(&m_application))
         appletApplicationClose(&m_application);
     m_application = {};
+    resources::releaseApplication();
 }
 
 void ApplicationSession::resetToIdle() {
     closeAccessor();
     m_state = SessionState::Idle;
+    publishLifecycle(m_state);
     m_titleId = 0;
 }
 
@@ -175,6 +194,7 @@ Result ApplicationSession::failTransition(Result rc,
 
     if (applicationStarted && appletApplicationActive(&m_application)) {
         m_state = SessionState::Terminating;
+        publishLifecycle(m_state);
         const Result terminateRc = appletApplicationTerminate(&m_application);
         switchu::FileLog::log("[app] rollback terminate rc=0x%X", terminateRc);
         if (joinWithin(&m_application, 3'000'000'000ULL))
@@ -183,6 +203,7 @@ Result ApplicationSession::failTransition(Result rc,
 
     closeAccessor();
     m_state = SessionState::Error;
+    publishLifecycle(m_state, rc);
     m_lastResult = rc;
     return rc;
 }
@@ -195,6 +216,7 @@ Result ApplicationSession::stopCurrent(std::uint64_t gracefulTimeoutNs,
     }
 
     m_state = SessionState::Terminating;
+    publishLifecycle(m_state);
     switchu::FileLog::log(
         "[app] session=%lu stop reason=%s title=0x%016lX",
         static_cast<unsigned long>(m_sessionId), reason, m_titleId);
@@ -211,6 +233,7 @@ Result ApplicationSession::stopCurrent(std::uint64_t gracefulTimeoutNs,
             switchu::FileLog::log("[app] force terminate FAIL rc=0x%X", terminateRc);
             closeAccessor();
             m_state = SessionState::Error;
+            publishLifecycle(m_state, terminateRc);
             m_lastResult = terminateRc;
             m_titleId = 0;
             return terminateRc;
@@ -230,7 +253,7 @@ Result ApplicationSession::stopCurrent(std::uint64_t gracefulTimeoutNs,
     return 0;
 }
 
-Result ApplicationSession::launch(std::uint64_t titleId, AccountUid uid, bool takeForeground) {
+Result ApplicationSession::launch(std::uint64_t titleId, AccountUid uid) {
     if (appletApplicationActive(&m_application)) {
         const Result stopRc = stopCurrent(kGracefulExitTimeoutNs, "replace-before-launch");
         if (R_FAILED(stopRc))
@@ -248,6 +271,9 @@ Result ApplicationSession::launch(std::uint64_t titleId, AccountUid uid, bool ta
         static_cast<unsigned long>(m_sessionId), titleId,
         accountUidIsValid(&uid) ? 1 : 0);
 
+    const Result budgetRc = resources::prepareApplication(titleId);
+    if (R_FAILED(budgetRc)) return failTransition(budgetRc, "resource-preparation", false);
+
     const Result touchRc = nsTouchApplication(titleId);
     if (R_FAILED(touchRc))
         switchu::FileLog::log("[app] nsTouchApplication non-fatal rc=0x%X", touchRc);
@@ -262,6 +288,7 @@ Result ApplicationSession::launch(std::uint64_t titleId, AccountUid uid, bool ta
     if (R_FAILED(rc))
         return failTransition(rc, "create", false);
     m_state = SessionState::Created;
+    publishLifecycle(m_state);
 
     struct PreselectedUserArgument {
         u32 magic;
@@ -301,19 +328,14 @@ Result ApplicationSession::launch(std::uint64_t titleId, AccountUid uid, bool ta
     if (R_FAILED(rc))
         return failTransition(rc, "start", false);
     m_state = SessionState::Started;
-    if (!takeForeground) {
-        // HomeNX: loads while the menu closes; resume() hands it the screen.
-        m_lastResult = 0;
-        switchu::FileLog::log("[app] session=%lu started in background title=0x%016lX",
-                              static_cast<unsigned long>(m_sessionId), titleId);
-        return 0;
-    }
+    publishLifecycle(m_state);
 
     rc = appletApplicationRequestForApplicationToGetForeground(&m_application);
     if (R_FAILED(rc))
         return failTransition(rc, "request-foreground", true);
 
     m_state = SessionState::Foreground;
+    publishLifecycle(m_state);
     m_lastResult = 0;
     switchu::FileLog::log("[app] session=%lu foreground title=0x%016lX",
                           static_cast<unsigned long>(m_sessionId), titleId);
@@ -336,6 +358,7 @@ Result ApplicationSession::resume() {
     }
 
     m_state = SessionState::Foreground;
+    publishLifecycle(m_state);
     m_lastResult = 0;
     return 0;
 }
@@ -354,6 +377,7 @@ Result ApplicationSession::kill() {
         return 0;
     }
     m_state = SessionState::Terminating;
+    publishLifecycle(m_state);
     const Result rc = appletApplicationTerminate(&m_application);
     if (joinWithin(&m_application, 3'000'000'000ULL))
         m_lastExitReason = appletApplicationGetExitReason(&m_application);
@@ -401,8 +425,11 @@ bool ApplicationSession::checkFinished() {
 }
 
 void ApplicationSession::onHomeSuspend() {
-    if (m_state == SessionState::Foreground || m_state == SessionState::Started)
+    if (m_state == SessionState::Foreground || m_state == SessionState::Started) {
+        resources::sampleApplication();
         m_state = SessionState::Suspended;
+    }
+    publishLifecycle(m_state);
 }
 
 void ApplicationSession::cleanup() {
@@ -418,8 +445,8 @@ bool hasForeground() { return session().hasForeground(); }
 std::uint64_t suspendedTitleId() { return session().suspendedTitleId(); }
 SessionSnapshot snapshot() { return session().snapshot(); }
 Event* stateChangedEvent() { return session().stateChangedEvent(); }
-Result launch(std::uint64_t titleId, AccountUid uid, bool takeForeground) {
-    return session().launch(titleId, uid, takeForeground);
+Result launch(std::uint64_t titleId, AccountUid uid) {
+    return session().launch(titleId, uid);
 }
 Result resume() { return session().resume(); }
 Result terminate() { return session().terminate(); }

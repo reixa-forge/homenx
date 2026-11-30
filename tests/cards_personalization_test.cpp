@@ -19,7 +19,26 @@ int main() {
     assert(mkdtemp(temporary));
     fs::current_path(temporary);
     fs::create_directories("sdmc:/config/CardsNX");
-    fs::create_directories("sdmc:/config/SwitchU");
+    fs::create_directories("sdmc:/config/CardsNX");
+
+    // Replacing the provider must not opt old Spotify users into starting a
+    // new background service. Only an explicit Switube choice persists it.
+    // (homenx: Spotify through Switify stays a source of its own; one at a time.)
+    std::ofstream(cards::Settings::kPath) << R"({"spotify":true})";
+    cards::Settings musicProvider;
+    musicProvider.load();
+    assert(musicProvider.spotify && !musicProvider.switube);
+    musicProvider.spotify = false; // (Settings > Sound > Music player: YouTube Music)
+    musicProvider.switube = true;
+    musicProvider.save();
+    cards::Settings savedMusicProvider;
+    savedMusicProvider.load();
+    assert(savedMusicProvider.switube && !savedMusicProvider.spotify);
+    // A file with both on (by hand): Spotify, which was there first.
+    std::ofstream(cards::Settings::kPath) << R"({"spotify":true,"switube":true})";
+    cards::Settings both;
+    both.load();
+    assert(both.spotify && !both.switube);
 
     // Old three-page settings keep their chosen order and gain Media.
     std::ofstream(cards::Settings::kPath) << R"({"pageOrder":[2,0,1],"sortOrder":2})";

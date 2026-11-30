@@ -1195,13 +1195,13 @@ namespace tsl {
                 static u8* customFontData = nullptr;
                 if (!customFontData) {
                     char file[64] = {};
-                    if (FILE* f = fopen("sdmc:/config/SwitchU/font_overlay.txt", "r")) {
+                    if (FILE* f = fopen("sdmc:/config/CardsNX/font_overlay.txt", "r")) {
                         if (!fgets(file, sizeof(file), f)) file[0] = '\0';
                         fclose(f);
                     }
                     file[strcspn(file, "\r\n")] = '\0';
                     if (file[0] && !strchr(file, '/')) {
-                        const std::string path = std::string("sdmc:/switch/SwitchU/fonts/") + file;
+                        const std::string path = std::string("sdmc:/switch/CardsNX/fonts/") + file;
                         if (FILE* f = fopen(path.c_str(), "rb")) {
                             fseek(f, 0, SEEK_END);
                             const long size = ftell(f);
@@ -3443,13 +3443,13 @@ namespace tsl {
          *
          */
         struct SharedThreadData {
-            bool running = false;
+            std::atomic<bool> running{false};
             std::atomic<u64> comboQuietUntil{0}; // HomeNX: combos ignored until this tick
             std::atomic<u64> showPendingUntil{0}; // HomeNX: a show asked for while it wasn't allowed yet
 
             Event comboEvent = { 0 };
 
-            bool overlayOpen = false;
+            std::atomic<bool> overlayOpen{false};
 
             std::mutex dataMutex;
             u64 keysDown = 0;
@@ -3681,11 +3681,18 @@ namespace tsl {
         shData.running = true;
         shData.comboQuietUntil = armGetSystemTick() + armNsToTicks(1'500'000'000ULL);
 
-        Thread backgroundThread;
-        threadCreate(&backgroundThread, impl::backgroundEventPoller, &shData, nullptr, 0x1000, 0x2c, -2);
-        threadStart(&backgroundThread);
-
-        eventCreate(&shData.comboEvent, false);
+        Result rc = eventCreate(&shData.comboEvent, false);
+        if (R_FAILED(rc)) return rc;
+        Thread backgroundThread{};
+        rc = threadCreate(&backgroundThread, impl::backgroundEventPoller, &shData, nullptr, 0x4000, 0x2c, -2);
+        if (R_SUCCEEDED(rc)) {
+            rc = threadStart(&backgroundThread);
+            if (R_FAILED(rc)) threadClose(&backgroundThread);
+        }
+        if (R_FAILED(rc)) {
+            eventClose(&shData.comboEvent);
+            return rc;
+        }
 
         auto& overlay = tsl::Overlay::s_overlayInstance;
         overlay = new TOverlay();
@@ -3759,10 +3766,9 @@ namespace tsl {
             eventClear(&shData.comboEvent);
         }
 
-        eventClose(&shData.comboEvent);
-
         threadWaitForExit(&backgroundThread);
         threadClose(&backgroundThread);
+        eventClose(&shData.comboEvent);
 
         overlay->exitScreen();
         overlay->exitServices();

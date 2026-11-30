@@ -55,7 +55,8 @@ void LaunchAnimation::onUpdate(float) {
             m_doneCalled = true;
             if (m_onDone) m_onDone();
         }
-        return; // stays black until the menu has exited
+        if (m_doneCalled && m_timer >= kResumeTotalDur + 3.f) stop();
+        return;
     }
 
     if (m_timer >= kLaunchAt && !m_launched) {
@@ -114,9 +115,14 @@ void LaunchAnimation::onRender(nxui::Renderer& ren) {
                             radius + grow);
     }
     ren.drawRoundedRect(card, m_panelColor.withAlpha(m_panelColor.a * alpha), radius);
-    if (m_tex && m_tex->valid())
-        ren.drawTextureRounded(m_tex, card.shrunk(6.f), std::max(0.f, radius - 5.f),
+    if (m_tex && m_tex->valid()) {
+        const auto bounds = card.shrunk(6.f);
+        const float scale = std::min(bounds.width / m_tex->width(), bounds.height / m_tex->height());
+        const float w = m_tex->width() * scale, h = m_tex->height() * scale;
+        const nxui::Rect image{bounds.x + (bounds.width - w) / 2, bounds.y + (bounds.height - h) / 2, w, h};
+        ren.drawTextureRounded(m_tex, image, std::min({std::max(0.f, radius - 5.f), w / 2, h / 2}),
                                nxui::Color::white().withAlpha(alpha));
+    }
     ren.drawRoundedRectOutline(card, m_borderColor.withAlpha(m_borderColor.a * alpha), radius, 1.5f);
 
     // The game's name, then a shimmer while it starts.
