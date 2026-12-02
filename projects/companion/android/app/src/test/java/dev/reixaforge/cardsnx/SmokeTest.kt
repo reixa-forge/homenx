@@ -6,6 +6,6 @@ import org.junit.Test
 class SmokeTest {
     @Test
     fun appIdIsCardsNx() {
-        assertEquals("dev.reixaforge.cardsnx", BuildConfig.APPLICATION_ID)
+        assertEquals("dev.reixaforge.WRONG", BuildConfig.APPLICATION_ID)
     }
 }
