@@ -8734,7 +8734,7 @@ void CardsActivity::openSwitubeBrowse(bool online, bool playlists) {
 }
 
 // The companion app's pairing: a QR code of this Switch's LAN address (http://<ip>:8765) with its
-// key after the #, so the key is never sent in a request. The phone must be on the same Wi-Fi.
+// key after the #, so the page request doesn't carry it (the page sends it to the Switch over plain http).
 void CardsActivity::openCompanionQr() {
 #ifdef SWITCHU_MENU
     const std::string key = setCompanion(true);
@@ -8742,7 +8742,7 @@ void CardsActivity::openCompanionQr() {
     m_qr.clear();
     m_qrSize = 0;
     if (ip.empty()) {
-        m_qrText = "Connect to Wi‑Fi first"; // no address, no code
+        m_qrText = "Connect to Wi-Fi first"; // no address, no code
     } else {
         const std::string link = "http://" + ip + ":8765/#k=" + key;
         const qrcodegen::QrCode qr = qrcodegen::QrCode::encodeText(link.c_str(), qrcodegen::QrCode::Ecc::MEDIUM);
@@ -8799,7 +8799,7 @@ void CardsActivity::drawCompanionQr(nxui::Renderer& r) {
             }
         }
     }
-    const std::string line = fit(m_fBody, m_qrSize > 0 ? "Scan it with your phone's camera, on the same Wi‑Fi" : "The code needs this Switch's address", card.width - 60.f);
+    const std::string line = fit(m_fBody, m_qrSize > 0 ? "Scan it with your phone's camera, on the same Wi-Fi" : "The code needs this Switch's address", card.width - 60.f);
     textMid(r, m_fBody, line, 640.f - measured(m_fBody, line).x * 0.5f, qa.y + qa.height + 34.f, kMuted);
     textMid(r, m_fBody, m_qrText, 640.f - measured(m_fBody, m_qrText).x * 0.425f, qa.y + qa.height + 70.f, kMuted.withAlpha(0.7f), 0.85f);
 }
@@ -9903,7 +9903,7 @@ void CardsActivity::buildSettings() {
         const bool on = !companionOn();
         setCompanion(on);
         if (on) openCompanionQr();
-    }, "Your Switch on your phone, on the same Wi‑Fi: what's playing, the battery and your games"));
+    }, "Your Switch on your phone, on the same Wi-Fi: what's playing, the battery and your games"));
     net.rows.push_back(action("Pair a phone", [this]() {
         setCompanion(true);
         openCompanionQr();
