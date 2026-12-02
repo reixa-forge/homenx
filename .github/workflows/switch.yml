@@ -161,6 +161,7 @@ jobs:
         run: |
           apt-get -y install nlohmann-json3-dev zlib1g-dev
           bash tests/run_cards_personalization.sh
+          bash tests/run_lan_companion.sh
           python3 tools/check_cards_lang.py
 
       - name: Set xmake env
