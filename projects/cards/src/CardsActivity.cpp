@@ -8782,8 +8782,8 @@ void CardsActivity::drawCompanionQr(nxui::Renderer& r) {
     textMid(r, m_fBody, hint, card.x + card.width - 36.f - measured(m_fBody, hint).x, card.y + 46.f, kMuted.withAlpha(0.8f));
     // The code: dark squares on white, each row's runs as one rect.
     const nxui::Rect qa{640.f - 140.f, card.y + 96.f, 280.f, 280.f};
-    r.drawRoundedRect(qa, kWhite, 16.f);
-    if (m_qrSize > 0) {
+    if (m_qrSize > 0) { // no code (no address yet): no empty white square either
+        r.drawRoundedRect(qa, kWhite, 16.f);
         const float cell = std::floor(qa.width / (static_cast<float>(m_qrSize) + 6.f));
         const float ox = qa.x + std::floor((qa.width - cell * m_qrSize) * 0.5f);
         const float oy = qa.y + std::floor((qa.height - cell * m_qrSize) * 0.5f);
