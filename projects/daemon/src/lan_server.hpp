@@ -18,6 +18,8 @@
 #include <arpa/inet.h>
 #include <cerrno>
 #include <chrono>
+#include <cstdarg>
+#include <cstdio>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -85,6 +87,9 @@ struct ServerConfig
     size_t maxPhones = 2;
     std::function<std::vector<uint8_t>(uint64_t)> icon;
     std::function<uint64_t()> nowMs;
+    // Optional: one line per phone that leaves (and why), and per server start/stop. For the
+    // daemon's companion.log; empty in tests.
+    std::function<void(const char*)> log;
 };
 
 inline constexpr int kListenBacklog = 2;
@@ -190,7 +195,7 @@ public:
         for (Conn& c : conns_)
         {
             if (c.dead || c.state != State::Phone) continue;
-            if (now - c.lastInbound >= kPhoneDeadMs) hardClose(c);
+            if (now - c.lastInbound >= kPhoneDeadMs) hardClose(c, "silent 60 s");
             else if (now - c.lastInbound >= kPhonePingMs && !c.pingSent)
             {
                 c.pingSent = true;
@@ -204,9 +209,9 @@ public:
         for (Conn& c : conns_)
         {
             if (c.dead) continue;
-            if (c.state == State::Http && now - c.since >= kHttpRequestMs) hardClose(c);
-            else if (c.pending() > 0 && now - c.lastProgress >= kStallMs) hardClose(c);
-            else if (c.state == State::Closing && c.deadline && now >= c.deadline) hardClose(c);
+            if (c.state == State::Http && now - c.since >= kHttpRequestMs) hardClose(c, "no request");
+            else if (c.pending() > 0 && now - c.lastProgress >= kStallMs) hardClose(c, "send stalled 30 s");
+            else if (c.state == State::Closing && c.deadline && now >= c.deadline) hardClose(c, "close timed out");
         }
         std::erase_if(conns_, [](const Conn& c) { return c.dead; });
 
@@ -417,6 +422,7 @@ private:
                 if (e == EAGAIN || e == EWOULDBLOCK) return;   // nothing waiting
                 // Anything else (e.g. the network went down under the listener) will not heal:
                 // stop, so listening() is false and the owner starts a fresh listener.
+                note("accept failed (errno %d): stopping", e);
                 stop();
                 return;
             }
@@ -435,8 +441,20 @@ private:
         }
     }
 
-    static void hardClose(Conn& c)
+    void note(const char* fmt, ...)
     {
+        if (!cfg_.log) return;
+        char line[160];
+        va_list ap;
+        va_start(ap, fmt);
+        std::vsnprintf(line, sizeof line, fmt, ap);
+        va_end(ap);
+        cfg_.log(line);
+    }
+
+    void hardClose(Conn& c, const char* why)
+    {
+        if (c.isPhone && !c.dead) note("phone %d dropped: %s (errno %d, pending %zu)", c.id, why, errno, c.pending());
         if (c.fd >= 0) ::close(c.fd);
         c.fd = -1;
         c.dead = true;
@@ -452,7 +470,7 @@ private:
     void queueText(Conn& c, Bytes f, uint64_t now)
     {
         enqueue(c, std::move(f), now);
-        if (c.queued > kMaxQueuedText) hardClose(c);
+        if (c.queued > kMaxQueuedText) hardClose(c, "text queue over 256 KB");
         else flush(c, now);
     }
 
@@ -477,7 +495,7 @@ private:
                 continue;
             }
             if (n < 0 && wouldBlock(errno)) break;
-            hardClose(c);
+            hardClose(c, "send failed");
             return;
         }
         if (c.state == State::Closing && c.pending() == 0 && !c.shut)
@@ -515,6 +533,8 @@ private:
 
     void closePhone(Conn& c, const char* payload, size_t n, uint64_t now)
     {
+        if (c.state == State::Phone)
+            note("phone %d closing: code %u", c.id, n >= 2 ? ((unsigned)(uint8_t)payload[0] << 8) | (uint8_t)payload[1] : 0u);
         c.state = State::Closing;
         Bytes().swap(c.in);
         c.deadline = now + kPhoneCloseMs;
@@ -535,12 +555,12 @@ private:
             ssize_t n = ::recv(c.fd, rbuf_.data(), rbuf_.size(), 0);
             if (n == 0)
             {
-                hardClose(c);
+                hardClose(c, "phone closed (EOF)");
                 return;
             }
             if (n < 0)
             {
-                if (!wouldBlock(errno)) hardClose(c);
+                if (!wouldBlock(errno)) hardClose(c, "recv failed");
                 return;
             }
             if (c.state == State::Closing) continue; // drained and discarded
@@ -786,7 +806,7 @@ private:
                     return;
                 }
                 enqueue(c, frame(0xA, ctl, h.len), now);
-                if (c.queued > kMaxQueuedText) hardClose(c);
+                if (c.queued > kMaxQueuedText) hardClose(c, "text queue over 256 KB");
             }
             // binary frames from a phone and pongs are ignored (a pong already counted as inbound)
         }

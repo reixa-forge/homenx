@@ -79,8 +79,30 @@ inline std::string g_lastState;
 
 // The phones that just came in: each gets its hello before anything else, and is counted in
 // roomToSend's wait from now on.
+// What happened to the phones (who came, who left and why, errors): config/CardsNX/companion.log,
+// kept small. For finding out why a phone keeps reconnecting.
+inline void clog(const char* fmt, ...) {
+    constexpr const char* kPath = "sdmc:/config/CardsNX/companion.log";
+    FILE* f = std::fopen(kPath, "a");
+    if (!f) return;
+    std::fseek(f, 0, SEEK_END);
+    if (std::ftell(f) > 64 * 1024) {
+        std::fclose(f);
+        f = std::fopen(kPath, "w");
+        if (!f) return;
+    }
+    std::fprintf(f, "[%lld] ", static_cast<long long>(std::time(nullptr)));
+    va_list args;
+    va_start(args, fmt);
+    std::vfprintf(f, fmt, args);
+    va_end(args);
+    std::fputc('\n', f);
+    std::fclose(f);
+}
+
 inline void greetJoined(LanServer& gw) {
     for (const int id : g_joined) {
+        clog("phone %d joined (%zu connected)", id, gw.phones());
         g_phoneIds.push_back(id);
         if (g_phoneIds.size() > 4) g_phoneIds.erase(g_phoneIds.begin());
         gw.sendTextTo(id, "{\"type\":\"hello\",\"online\":true,\"state\":"
@@ -781,6 +803,7 @@ inline void threadFunc(void*) {
     scfg.maxPhones = kMaxPhones;
     scfg.icon = [](uint64_t tid) { return switchu::control_cache::readIcon(tid); };
     scfg.nowMs = msNow;
+    scfg.log = [](const char* line) { clog("%s", line); };
     Cfg cfg;
     bool pmUp = false, albumKnown = false;
     u64 cfgAt = 0, startAt = 0, stateAt = 0, sentAt = 0, lastTick = 0, playedMs = 0, albumAt = 0, albumCount = 0;
@@ -823,16 +846,23 @@ inline void threadFunc(void*) {
                 }
                 scfg.key = cfg.key;
                 if (!gw.start(scfg)) {
+                    clog("server start failed (errno %d)", errno);
                     startAt = t + 5000;
                     continue;
                 }
+                clog("server listening on %u", static_cast<unsigned>(gw.port()));
                 serverKey = cfg.key;
             } else if (cfg.key != serverKey) {
+                clog("pairing key changed");
                 gw.setKey(cfg.key);
                 serverKey = cfg.key;
             }
             // The phones: who came in (each gets a hello with the last state), what they asked.
             gw.pump(g_inbox, g_joined);
+            if (!gw.listening()) { // (it stopped itself: the network under it broke) start again in 5 s
+                startAt = t + 5000;
+                continue;
+            }
             greetJoined(gw);
             msgs.clear();
             msgs.swap(g_inbox);
@@ -903,7 +933,10 @@ inline void threadFunc(void*) {
                 }
                 albumCount = count;
             }
-            for (const std::string& m : msgs) answer(gw, m);
+            for (const std::string& m : msgs) {
+                clog("phone asked: %.60s", m.c_str());
+                answer(gw, m);
+            }
             remote::idle();
             { // alerts (achievements, downloads) to the phones
                 std::vector<std::string> alerts;
@@ -930,7 +963,16 @@ inline void threadFunc(void*) {
                 f.data = nullptr; // (sent: not freed again by FrameBatch)
             }
             svcSleepThread(g_screenWanted.load() ? 8'000'000ULL : 50'000'000ULL);
+        } catch (const std::exception& e) {
+            clog("error, restarting in 5 s: %s", e.what());
+            gw.stop();
+            g_inbox.clear();
+            g_joined.clear();
+            g_phoneIds.clear();
+            startAt = now() + 5000;
+            svcSleepThread(1'000'000'000ULL);
         } catch (...) {
+            clog("error, restarting in 5 s (unknown exception)");
             gw.stop();
             g_inbox.clear();
             g_joined.clear();
