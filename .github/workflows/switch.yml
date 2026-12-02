@@ -3,6 +3,11 @@ name: Build HomeNX
 on:
   push:
     branches: [master]
+    paths-ignore: # (the Android app and docs have their own workflow / nothing to build)
+      - 'projects/companion/android/**'
+      - '.github/workflows/android.yml'
+      - 'tools/check_android_app.py'
+      - 'docs/**'
   workflow_dispatch:
 
 env:
