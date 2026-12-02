@@ -364,8 +364,8 @@ void drawCover(nxui::Renderer& r, const nxui::Texture* tex, const nxui::Rect& ds
     else r.drawTextureSub(tex, src, dst, tint);
 }
 
-// The companion web app (homenx.pages.dev/app): on or off, and the key of its relay room
-// (config/CardsNX/companion.json; HOME's daemon reads it and connects).
+// The companion web app: on or off, and its key (config/CardsNX/companion.json). HOME's daemon
+// serves the page on the LAN (port 8765) and checks the key; there is no relay.
 constexpr const char* kCompanionFile = "sdmc:/config/CardsNX/companion.json";
 std::string companionText() {
     std::ifstream f(kCompanionFile);
@@ -8733,17 +8733,25 @@ void CardsActivity::openSwitubeBrowse(bool online, bool playlists) {
 #endif
 }
 
-// The companion app's pairing: a QR code of homenx.pages.dev/app with this Switch's key (after
-// the #, so it never reaches a server log); the phone keeps it and adds the app to its Home Screen.
+// The companion app's pairing: a QR code of this Switch's LAN address (http://<ip>:8765) with its
+// key after the #, so the key is never sent in a request. The phone must be on the same Wi-Fi.
 void CardsActivity::openCompanionQr() {
 #ifdef SWITCHU_MENU
-    const std::string link = "https://homenx.pages.dev/app/#k=" + setCompanion(true);
-    const qrcodegen::QrCode qr = qrcodegen::QrCode::encodeText(link.c_str(), qrcodegen::QrCode::Ecc::MEDIUM);
-    m_qrText = "homenx.pages.dev/app";
-    m_qrSize = qr.getSize();
-    m_qr.assign(static_cast<size_t>(m_qrSize * m_qrSize), 0);
-    for (int y = 0; y < m_qrSize; ++y)
-        for (int x = 0; x < m_qrSize; ++x) m_qr[static_cast<size_t>(y * m_qrSize + x)] = qr.getModule(x, y) ? 1 : 0;
+    const std::string key = setCompanion(true);
+    const std::string ip = readConsoleSettings().ip;
+    m_qr.clear();
+    m_qrSize = 0;
+    if (ip.empty()) {
+        m_qrText = "Connect to Wi‑Fi first"; // no address, no code
+    } else {
+        const std::string link = "http://" + ip + ":8765/#k=" + key;
+        const qrcodegen::QrCode qr = qrcodegen::QrCode::encodeText(link.c_str(), qrcodegen::QrCode::Ecc::MEDIUM);
+        m_qrText = ip + ":8765";
+        m_qrSize = qr.getSize();
+        m_qr.assign(static_cast<size_t>(m_qrSize * m_qrSize), 0);
+        for (int y = 0; y < m_qrSize; ++y)
+            for (int x = 0; x < m_qrSize; ++x) m_qr[static_cast<size_t>(y * m_qrSize + x)] = qr.getModule(x, y) ? 1 : 0;
+    }
     m_sheetOpen = false;
     m_qrOpen = true;
     m_audio.play("show_modal");
@@ -8791,7 +8799,7 @@ void CardsActivity::drawCompanionQr(nxui::Renderer& r) {
             }
         }
     }
-    const std::string line = fit(m_fBody, "Scan it with your iPhone's camera, then Share > Add to Home Screen", card.width - 60.f);
+    const std::string line = fit(m_fBody, m_qrSize > 0 ? "Scan it with your phone's camera, on the same Wi‑Fi" : "The code needs this Switch's address", card.width - 60.f);
     textMid(r, m_fBody, line, 640.f - measured(m_fBody, line).x * 0.5f, qa.y + qa.height + 34.f, kMuted);
     textMid(r, m_fBody, m_qrText, 640.f - measured(m_fBody, m_qrText).x * 0.425f, qa.y + qa.height + 70.f, kMuted.withAlpha(0.7f), 0.85f);
 }
@@ -9890,12 +9898,12 @@ void CardsActivity::buildSettings() {
             std::ofstream("sdmc:/config/CardsNX/presence.json", std::ios::trunc) << (on ? "{\"enabled\":true}\n" : "{\"enabled\":false}\n");
             if (on) say("Your Discord profile shows the game you're playing (with your HomeNX Discord account).");
         }, "The game, its icon and how long, while you play. Discord's rules don't allow it: your account, your risk"));
-    // The companion web app: this Switch on your phone (HOME's daemon keeps it connected).
+    // The companion web app: this Switch on your phone, served on the LAN by HOME's daemon.
     net.rows.push_back(toggle("Companion app", []() { return companionOn(); }, [this]() {
         const bool on = !companionOn();
         setCompanion(on);
         if (on) openCompanionQr();
-    }, "Your Switch on your phone: what's playing, the battery and your games"));
+    }, "Your Switch on your phone, on the same Wi‑Fi: what's playing, the battery and your games"));
     net.rows.push_back(action("Pair a phone", [this]() {
         setCompanion(true);
         openCompanionQr();

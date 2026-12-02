@@ -40,6 +40,15 @@ audio and metadata are stored in `config/CardsNX/media/downloads/`. The backgrou
 plays files from the SD card and uses local IPC. It writes diagnostic logs in
 `config/CardsNX/media/`.
 
+## The companion app
+
+The companion app is a web page served by the Switch itself, on port 8765 of your home network. Your phone
+opens it from the QR code (or the address shown next to it) and talks to the Switch directly. Nothing goes to
+any server or cloud service, and the companion needs no account. It uses plain `http`, so what passes between
+your phone and the Switch (what's playing, the battery, your games) is not encrypted: anyone on the same Wi-Fi
+could read it, so only turn it on at home. The key in the QR code is what lets a phone in; turn the companion
+off in CardsNX to stop serving.
+
 ## The website
 
 [homenx.pages.dev](https://homenx.pages.dev) is a static site on Cloudflare Pages, with no cookies, no

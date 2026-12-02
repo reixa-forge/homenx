@@ -61,8 +61,8 @@ sdmc:/
 - The **Album** shows your screenshots and plays your videos, on the SD card or in the console's memory.
 - **Discord** is in HOME, and your status shows what you're playing. Sign in with a QR code or a token. Discord may
   flag accounts that use third-party clients, so using it is at your own risk.
-- **Companion app** on your phone: what's playing, the battery, today's play time, start a game, and new
-  screenshots come to it by themselves.
+- **Companion app** on your phone (on your home Wi-Fi, straight from the Switch): what's
+  playing, the battery, today's play time, start a game, and new screenshots come to it by themselves.
 - **Achievements** with medals and points that build your level.
 - **News**, your **profile** with friend codes, **Nextendo** players online, and **Reboot to Hekate** in the
   power menu.
