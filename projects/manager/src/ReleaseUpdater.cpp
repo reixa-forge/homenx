@@ -29,7 +29,7 @@ namespace {
 // HomeNX: CI republishes one rolling release tagged "latest" and titles it
 // "HomeNX build <N>" once the frontend zip is uploaded; N is the CI run number.
 constexpr const char* kLatestReleaseUrl =
-    "https://api.github.com/repos/ad3333m/CardsNX/releases/tags/latest";
+    "https://api.github.com/repos/reixa-forge/homenx/releases/tags/latest";
 constexpr const char* kWorkRoot = "sdmc:/config/CardsNX/update";
 constexpr const char* kArchivePath = "sdmc:/config/CardsNX/update/SwitchU-update.zip";
 constexpr const char* kArchivePartPath = "sdmc:/config/CardsNX/update/SwitchU-update.zip.part";
