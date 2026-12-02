@@ -25,3 +25,15 @@ projects/menu/src/generated/
 
 # Android release signing key backup (never commit)
 keys/
+
+# CardsNX Android companion (projects/companion/android): build outputs, IDE and local files
+projects/companion/android/.gradle/
+projects/companion/android/.kotlin/
+projects/companion/android/.idea/
+projects/companion/android/**/build/
+projects/companion/android/local.properties
+projects/companion/android/captures/
+projects/companion/android/*.iml
+projects/companion/android/**/*.iml
+*.jks
+*.keystore
