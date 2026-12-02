@@ -117,6 +117,11 @@ require_dir "$REPO_ROOT/build/cards-romfs"
 cp -a "$REPO_ROOT/build/cards-romfs/." \
     "$SD_ROOT/switch/CardsNX/cards/"
 
+# The companion page the daemon serves to phones on the LAN.
+require_dir "$REPO_ROOT/projects/companion/web"
+mkdir -p "$SD_ROOT/switch/CardsNX/companion"
+cp -a "$REPO_ROOT/projects/companion/web/." "$SD_ROOT/switch/CardsNX/companion/"
+
 # The lock screen's picture is the user's own (wallpaper.png/.jpg goes here).
 # Ship any default one placed in romfs/lockscreen, but the folder may simply be
 # absent — git keeps no empty directories and CI doesn't have it either.
