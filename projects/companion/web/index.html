@@ -61,6 +61,7 @@ input[type=search] { width: 100%; padding: 13px 16px; border-radius: 16px; borde
 .pair b { color: var(--ink); }
 .pair .big { font-size: 22px; font-weight: 700; color: var(--ink); margin-bottom: 10px; }
 .note { background: rgba(92,200,255,.08); border: 1px solid rgba(92,200,255,.25); border-radius: 18px; padding: 12px 14px; color: var(--muted); font-size: 14px; line-height: 1.45; margin-bottom: 14px; }
+.note:empty { display: none; }
 /* Album */
 .photos { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; border-radius: 18px; overflow: hidden; }
 .photos button { aspect-ratio: 16 / 9; border: 0; padding: 0; background: var(--panel-2) center / cover; position: relative; }
@@ -260,8 +261,8 @@ footer button + button { margin-left: 8px; }
 </main>
 
 <main id="album" hidden>
-  <h2>Screenshots and videos <small id="photoCount"></small><button id="saveNew" hidden>Save new to Photos</button></h2>
-  <p class="note">New screenshots and videos come here by themselves while your Switch is online, and stay on this phone. A video comes as its picture: it plays on your Switch. iPhone only lets a web app put them in Photos when you tap Save.</p>
+  <h2>Screenshots and videos <small id="photoCount"></small><button id="saveNew" hidden>Save new</button></h2>
+  <p class="note">New screenshots and videos come here by themselves while your Switch is online, and stay on this phone. A video comes as its picture: it plays on your Switch. Save downloads the picture to this phone (Files or Downloads); it doesn't go into Photos by itself.</p>
   <div class="photos" id="photos"></div>
   <button class="older" id="loadOlder" hidden>Load older</button>
   <p class="empty" id="photosEmpty" hidden>No screenshots yet. Take one on your Switch and it shows up here.</p>
@@ -302,7 +303,7 @@ footer button + button { margin-left: 8px; }
 <main id="settings" hidden>
   <p class="note">These change CardsNX on your Switch straight away (or the next time HOME opens).</p>
   <fieldset id="setForm"></fieldset>
-  <footer><button id="scanAgain">Scan a Switch's QR code</button><button id="forget">Unpair this Switch</button></footer>
+  <footer><button id="scanAgain" hidden>Scan a Switch's QR code</button><button id="forget">Unpair this Switch</button></footer>
 </main>
 
 <nav class="tabs" id="tabs" hidden>
@@ -699,7 +700,7 @@ for (const b of $("tabs").children) b.onclick = () => show(b.dataset.tab);
 
 function render() { renderHome(); renderSettings(); }
 
-// ---- The connection (through the relay; the Switch keeps its own).
+// ---- The connection: a WebSocket straight to the Switch on this network.
 function cameOnline() {
   send({ cmd: "games" });
   send({ cmd: "homebrew" });
@@ -744,7 +745,7 @@ function onFrame(buf) {
   } catch { decoder = null; waitKey = true; }
 }
 function watch() {
-  if (!("VideoDecoder" in window)) { toast("This needs iOS 16.4 or newer"); return; }
+  if (!("VideoDecoder" in window)) { toast("Watching the screen isn't available over your home network in this browser yet."); return; }
   if (!online) { toast("Your Switch is offline"); return; }
   watching = true;
   shown = 0;
@@ -763,15 +764,31 @@ function stopWatching() {
   decoder = null;
   $("screenView").hidden = true;
 }
+// WebCodecs (VideoDecoder) exists only in secure contexts (https), and the Switch serves this
+// page over plain http: then there is nothing to decode with, so no Watch button.
+if (!("VideoDecoder" in window)) $("watchBtn").hidden = true;
 $("watchBtn").onclick = watch;
 $("screenClose").onclick = stopWatching;
 
+// Wi-Fi can drop without a close ever arriving. The Switch sends its state at least every 25 s
+// (and pings), so a minute without any message means the connection is gone: drop it and retry.
+let lastMsgAt = 0, watchdog = 0;
+function lost() { online = false; setPill("Reconnecting", "off"); render(); setTimeout(connect, retry); retry = Math.min(retry * 2, 15000); }
+function checkAlive() {
+  if (!ws || ws.readyState !== WebSocket.OPEN || Date.now() - lastMsgAt <= 60000) return;
+  const dead = ws;
+  dead.onclose = dead.onmessage = null; // a close on a dead link can take long to report: retry now
+  try { dead.close(); } catch {}
+  lost();
+}
 function connect() {
   setPill("Connecting");
+  if (!watchdog) watchdog = setInterval(checkAlive, 5000);
   ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws?key=${key}`);
   ws.binaryType = "arraybuffer";
-  ws.onopen = () => { retry = 1000; if (watching) send({ cmd: "screen" }); };
+  ws.onopen = () => { lastMsgAt = Date.now(); retry = 1000; if (watching) send({ cmd: "screen" }); };
   ws.onmessage = (e) => {
+    lastMsgAt = Date.now();
     if (e.data instanceof ArrayBuffer) { onFrame(e.data); return; }
     let m;
     try { m = JSON.parse(e.data); } catch { return; }
@@ -794,7 +811,7 @@ function connect() {
     setPill(online ? "Switch online" : "Switch offline", online ? "on" : "off");
     render();
   };
-  ws.onclose = () => { online = false; setPill("Reconnecting", "off"); render(); setTimeout(connect, retry); retry = Math.min(retry * 2, 15000); };
+  ws.onclose = lost;
 }
 
 // ---- Remote: the controller (its whole state each time), music, typing, the Switch itself.
@@ -957,7 +974,8 @@ async function startScan() {
   };
   tick();
 }
-if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) $("scanPair").hidden = false;
+// The camera (getUserMedia) exists only where the browser allows it: no button otherwise.
+if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) $("scanPair").hidden = $("scanAgain").hidden = false;
 $("scanPair").onclick = startScan;
 // Typing it in: the link the Switch shows, or just the key.
 function pairWith(text) {
