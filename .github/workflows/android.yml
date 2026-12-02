@@ -33,8 +33,30 @@ jobs:
         with:
           gradle-version: "8.11.1"
 
+      - name: Checker self-test
+        run: python3 "$GITHUB_WORKSPACE/tools/check_android_app.py" --self-test
+
       - name: Unit tests and lint
         run: gradle --no-daemon :app:testDebugUnitTest :app:lintRelease
+
+      - name: Unit test results
+        run: |
+          python3 - <<'PY'
+          import glob, sys, xml.etree.ElementTree as ET
+          files = glob.glob("app/build/test-results/testDebugUnitTest/TEST-*.xml")
+          total = failed = skipped = 0
+          for f in files:
+              r = ET.parse(f).getroot()
+              total += int(r.get("tests", 0)); skipped += int(r.get("skipped", 0))
+              failed += int(r.get("failures", 0)) + int(r.get("errors", 0))
+              for c in r.iter("testcase"):
+                  print(f"{c.get('classname')}.{c.get('name')}")
+          print(f"unit tests: {total} run, {failed} failed, {skipped} skipped")
+          if total == 0 or failed:
+              sys.exit("no unit tests ran" if total == 0 else "unit tests failed")
+          if not any(c.get("name") == "appIdIsCardsNx" for f in files for c in ET.parse(f).getroot().iter("testcase")):
+              sys.exit("SmokeTest.appIdIsCardsNx did not run")
+          PY
 
       - name: Dependency and host checks
         run: |
@@ -68,7 +90,6 @@ jobs:
           head -3 "$RUNNER_TEMP/signer.txt"
           mkdir -p "$RUNNER_TEMP/out"
           cp "$APK" "$RUNNER_TEMP/out/CardsNX-companion.apk"
-          rm -f "$RUNNER_TEMP/release.jks"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -81,6 +102,18 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view latest -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+          # Create "latest" only when GitHub says it does not exist; any other error stops here.
+          if gh release view latest -R "$GITHUB_REPOSITORY" > /dev/null 2> "$RUNNER_TEMP/view.err"; then
+            echo "release latest exists"
+          elif grep -qi "release not found" "$RUNNER_TEMP/view.err"; then
             gh release create latest -R "$GITHUB_REPOSITORY" --title "HomeNX (latest build)" --notes "Built from master."
+          else
+            cat "$RUNNER_TEMP/view.err" >&2
+            echo "::error::could not check release latest"
+            exit 1
+          fi
           gh release upload latest "$RUNNER_TEMP/out/CardsNX-companion.apk" -R "$GITHUB_REPOSITORY" --clobber
+
+      - name: Remove signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.jks"
