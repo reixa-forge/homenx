@@ -51,6 +51,7 @@ they were.
 | stb_image, stb_truetype | Sean Barrett | MIT or public domain |
 | QR Code generator | Project Nayuki | MIT |
 | jsQR 1.4.0 (companion page, `projects/companion/web/jsQR.js`) | Cosmo Wolfe | Apache-2.0 |
+| jmuxer 2.1.4 (companion page, `projects/companion/web/jmuxer.min.js`, license in `LICENSE.jmuxer`) | Samir Das | MIT |
 
 Each component's full license text comes with its source code.
 

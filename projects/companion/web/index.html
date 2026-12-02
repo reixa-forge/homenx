@@ -142,7 +142,7 @@ footer button + button { margin-left: 8px; }
 .watch { width: 100%; margin-bottom: 16px; }
 .screen { position: fixed; inset: 0; z-index: 70; background: #000; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px;
   padding: calc(env(safe-area-inset-top) + 10px) 10px calc(env(safe-area-inset-bottom) + 14px); }
-.screen canvas { width: 100%; max-height: 80vh; aspect-ratio: 16 / 9; object-fit: contain; background: #05060c; border-radius: 12px; }
+.screen canvas, .screen video { width: 100%; max-height: 80vh; aspect-ratio: 16 / 9; object-fit: contain; background: #05060c; border-radius: 12px; }
 .screen p { color: var(--muted); font-size: 14px; text-align: center; }
 .screen .btn { flex: none; width: min(90vw, 380px); }
 [hidden] { display: none !important; }
@@ -337,6 +337,7 @@ footer button + button { margin-left: 8px; }
 
 <div class="screen" id="screenView" hidden>
   <canvas id="screenCanvas" width="1280" height="720"></canvas>
+  <video id="screenVideo" muted playsinline autoplay hidden></video>
   <p id="screenMsg">Waiting for the game's picture… (HOME isn't sent, only games)</p>
   <button class="btn" id="screenClose">Close</button>
 </div>
@@ -709,7 +710,59 @@ function cameOnline() {
 }
 // ---- The screen: the game's video as the Switch's recorder makes it (H.264), decoded here.
 // The Switch sends it while this asks (every 4 s); each message: a byte (1 a keyframe), then the frame.
+// Two ways to show it: WebCodecs (VideoDecoder) onto the canvas, first choice, but it exists only in
+// secure contexts (https); over plain http, Media Source Extensions (or Safari's ManagedMediaSource)
+// play it in a <video>, with jmuxer (./jmuxer.min.js, loaded on the first such watch) wrapping the
+// frames into MP4 fragments.
 let watching = false, decoder = null, waitKey = true, screenTimer = 0, shown = 0;
+let screenPath = null, muxer = null, jmuxerLoad = null;
+const hasMse = () => !!(window.ManagedMediaSource || window.MediaSource);
+const screenPathOf = () => ("VideoDecoder" in window ? "canvas" : hasMse() ? "mse" : null);
+function loadJmuxer() {
+  if (!jmuxerLoad) jmuxerLoad = new Promise((ok, fail) => {
+    const s = document.createElement("script");
+    s.src = "./jmuxer.min.js";
+    s.onload = ok;
+    s.onerror = () => { s.remove(); jmuxerLoad = null; fail(new Error("jmuxer")); };
+    document.head.append(s);
+  });
+  return jmuxerLoad;
+}
+function startMse() {
+  const v = $("screenVideo");
+  v.hidden = false;
+  if (window.ManagedMediaSource) v.disableRemotePlayback = true;
+  v.onplaying = () => { if (!shown++) $("screenMsg").textContent = "Live from your Switch"; };
+  waitKey = true;
+  loadJmuxer().then(() => {
+    if (!watching || screenPath !== "mse" || muxer) return;
+    muxer = new JMuxer({ node: v, mode: "video", flushingTime: 0, clearBuffer: true, debug: false });
+  }, () => { if (watching) { toast("Couldn't load the screen player. Try again."); stopWatching(); } });
+}
+function onMseFrame(keyframe, data) {
+  if (!muxer) return; // (still loading: wait for a keyframe after)
+  if (waitKey && !keyframe) return;
+  waitKey = false;
+  muxer.feed({ video: data });
+  // Stay live: if the picture falls behind what has arrived, jump to just before the end.
+  const v = $("screenVideo"), b = v.buffered;
+  if (b.length) {
+    const end = b.end(b.length - 1);
+    if (end - v.currentTime > 0.5) v.currentTime = end - 0.1;
+  }
+  if (v.paused) v.play().catch(() => {});
+}
+function stopMse() {
+  try { if (muxer) muxer.destroy(); } catch {}
+  muxer = null;
+  const v = $("screenVideo");
+  v.onplaying = null;
+  v.pause();
+  v.removeAttribute("src");
+  for (const s of v.querySelectorAll("source")) s.remove();
+  v.load();
+  v.hidden = true;
+}
 const screenCtx = $("screenCanvas").getContext("2d");
 function spsOf(u8) {
   for (let i = 0; i + 4 < u8.length; i++)
@@ -720,6 +773,7 @@ function onFrame(buf) {
   if (!watching) return;
   const u8 = new Uint8Array(buf);
   const keyframe = u8[0] === 1, data = u8.subarray(1);
+  if (screenPath === "mse") { onMseFrame(keyframe, data); return; }
   if (!decoder) {
     const sps = keyframe ? spsOf(data) : null;
     if (!sps) return;
@@ -745,13 +799,18 @@ function onFrame(buf) {
   } catch { decoder = null; waitKey = true; }
 }
 function watch() {
-  if (!("VideoDecoder" in window)) { toast("Watching the screen isn't available over your home network in this browser yet."); return; }
+  const path = screenPathOf();
+  if (!path) { toast("Watching the screen isn't available over your home network in this browser yet."); return; }
   if (!online) { toast("Your Switch is offline"); return; }
   watching = true;
+  screenPath = path;
   shown = 0;
   $("screenMsg").textContent = "Waiting for the game's picture… (HOME isn't sent, only games)";
-  screenCtx.fillStyle = "#05060c";
-  screenCtx.fillRect(0, 0, $("screenCanvas").width, $("screenCanvas").height);
+  $("screenCanvas").hidden = path !== "canvas";
+  if (path === "canvas") {
+    screenCtx.fillStyle = "#05060c";
+    screenCtx.fillRect(0, 0, $("screenCanvas").width, $("screenCanvas").height);
+  } else startMse();
   $("screenView").hidden = false;
   send({ cmd: "screen" });
   screenTimer = setInterval(() => send({ cmd: "screen" }), 4000);
@@ -762,11 +821,12 @@ function stopWatching() {
   send({ cmd: "screen_off" });
   try { if (decoder) decoder.close(); } catch {}
   decoder = null;
+  if (screenPath === "mse") stopMse();
+  screenPath = null;
   $("screenView").hidden = true;
 }
-// WebCodecs (VideoDecoder) exists only in secure contexts (https), and the Switch serves this
-// page over plain http: then there is nothing to decode with, so no Watch button.
-if (!("VideoDecoder" in window)) $("watchBtn").hidden = true;
+// No WebCodecs (plain http) and no Media Source Extensions either: nothing to show it with.
+if (!screenPathOf()) $("watchBtn").hidden = true;
 $("watchBtn").onclick = watch;
 $("screenClose").onclick = stopWatching;
 
