@@ -799,7 +799,9 @@ inline void threadFunc(void*) {
             const u64 t = now();
             if (t >= cfgAt) {
                 cfg = readCfg();
-                cfgAt = t + 10000;
+                // Turned off (or not serving yet): look again each second, so turning it on in
+                // CardsNX takes effect at once. While serving, every 10 s is enough.
+                cfgAt = t + (cfg.enabled && gw.listening() ? 10000 : 1000);
             }
             if (!cfg.enabled) {
                 if (gw.listening()) gw.stop();
