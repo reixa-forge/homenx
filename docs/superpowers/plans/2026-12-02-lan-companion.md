@@ -101,7 +101,7 @@
     - `void sendBinary(const void* data, size_t n);` (per phone: skipped while it has unsent bytes)
     - `size_t pendingBytes(int phoneId) const;`
   - Phone ids are unique for the server's life (not reused).
-  - At most 1 plain-HTTP connection is handled at a time; further connections wait in the listen backlog (not accepted) until it closes. Phone WebSockets don't count toward this.
+  - At most 1 plain-HTTP connection is handled at a time; further connections wait in the listen backlog (not accepted) until it closes. Phone WebSockets don't count toward this. An HTTP connection without a complete request after `5000` ms is closed.
   - Use only POSIX (`<sys/socket.h>`, `<netinet/in.h>`, `<arpa/inet.h>`, `<fcntl.h>`, `<poll.h>`, `<unistd.h>`); pass `MSG_NOSIGNAL` where defined (`#ifdef`); files read with `std::ifstream` per request (no long-held handles).
 
 - [ ] **Step 1: Write the failing tests** in `tests/lan_server_test.cpp`. A test helper pumps the server in a loop (≤ 2 s) while a client socket does blocking I/O with a timeout. Root is a temp dir containing `index.html` = `<p>hi</p>`. Fake clock `uint64_t g_now` returned by `nowMs`. Blocks:
@@ -115,6 +115,7 @@
   - `reconnect_cycles`: 20× (upgrade, close client); then `phones()==0` and a new phone upgrades.
   - `stalled_reader`: one phone never reads; call `sendBinary` with 256 KB frames 200 times while pumping; assert `pendingBytes(id) <= 256*1024 + 14` throughout; advance `g_now` by 30001 and pump → `phones()==0`.
   - `oversize_frame`: client sends a 70000-byte masked frame → server sends close frame with code `1009` and drops the phone.
+  - `slow_client`: a client connects and sends nothing; at `g_now+5001` it is closed and a `GET /` from a second client gets `200`.
   - `stop_closes_all`: 2 phones connected; `stop()` → both clients read EOF; `start()` on the same port succeeds again.
 - [ ] **Step 2: Run** `bash tests/run_lan_companion.sh` — expected: compile failure (`lan_server.hpp` missing).
 - [ ] **Step 3: Implement** `projects/daemon/src/lan_server.hpp`.
