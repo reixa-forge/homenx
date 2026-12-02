@@ -135,7 +135,6 @@ for old in \
     "switch/NXToggle" \
     "switch/HomeNX-Loader" \
     "switch/Homebrew Manager" \
-    "switch/CardsNX" \
     "switch/CardsNX/sounds/sounds" \
     "switch/CardsNX/i18n/i18n"
 do
