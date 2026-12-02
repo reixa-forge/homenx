@@ -50,6 +50,7 @@ they were.
 | yyjson | YaoYuan | MIT |
 | stb_image, stb_truetype | Sean Barrett | MIT or public domain |
 | QR Code generator | Project Nayuki | MIT |
+| jsQR 1.4.0 (companion page, `projects/companion/web/jsQR.js`) | Cosmo Wolfe | Apache-2.0 |
 
 Each component's full license text comes with its source code.
 
@@ -59,6 +60,8 @@ Each component's full license text comes with its source code.
   **Montserrat**, **Nunito**, **Patrick Hand**, **Poppins**, **Quicksand**, **Roboto**, **Rubik**,
   **Space Mono** and **VT323**: SIL Open Font License 1.1, by their authors (see `romfs/fonts/FONTS.txt`).
 - **DejaVu Sans**: the Bitstream Vera and DejaVu license.
+- **Lexend** (variable, latin subset, via `@fontsource-variable/lexend` 5.3.0) is also served by the companion page
+  (`projects/companion/web/lexend.woff2`): SIL Open Font License 1.1, The Lexend Project Authors; license text in `LICENSE.lexend`.
 
 ## Downloaded while HomeNX runs (not shipped)
 

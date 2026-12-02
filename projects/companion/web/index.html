@@ -1,0 +1,992 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>CardsNX</title>
+<meta name="description" content="Your Switch, from your phone: what's playing, your games, screenshots, profile, friends, achievements and settings.">
+<meta name="theme-color" content="#070b1d">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="CardsNX">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="cards-180.png">
+<link rel="icon" href="cards-192.png" type="image/png">
+<style>
+@font-face { font-family: "Lexend"; src: url("./lexend.woff2") format("woff2"); font-weight: 300 800; font-display: swap; }
+:root {
+  --night: #070b1d; --panel: #10162f; --panel-2: #161e3d; --line: rgba(255,255,255,.08);
+  --ink: #eef0fb; --muted: #9ea4c4; --teal: #5cc8ff; --violet: #7b8cff; --green: #4ade80; --red: #ff6b7a;
+  --bronze: #d08a52; --silver: #c9d2e3; --gold: #ffd25c;
+}
+* { box-sizing: border-box; margin: 0; -webkit-tap-highlight-color: transparent; }
+html, body { background: var(--night); color: var(--ink); font-family: "Lexend", system-ui, sans-serif; }
+body { min-height: 100vh; padding: calc(env(safe-area-inset-top) + 18px) 18px calc(env(safe-area-inset-bottom) + 96px); }
+button { font: inherit; color: inherit; }
+.glow { position: fixed; inset: -20% -30% auto; height: 70vh; pointer-events: none; z-index: -1;
+  background: radial-gradient(50% 50% at 30% 30%, rgba(123,140,255,.28), transparent 70%), radial-gradient(40% 40% at 80% 20%, rgba(92,200,255,.18), transparent 70%); }
+header { display: flex; align-items: center; gap: 12px; margin-bottom: 18px; }
+header img { width: 40px; height: 40px; border-radius: 12px; }
+header h1 { font-size: 24px; font-weight: 700; letter-spacing: -.5px; flex: 1; }
+.pill { display: inline-flex; align-items: center; gap: 8px; padding: 7px 12px; border-radius: 999px; background: var(--panel-2); color: var(--muted); font-size: 13px; font-weight: 600; }
+.pill i { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+.pill.on { color: var(--ink); } .pill.on i { background: var(--green); box-shadow: 0 0 10px var(--green); }
+.pill.off i { background: var(--red); }
+.card { background: linear-gradient(180deg, var(--panel-2), var(--panel)); border: 1px solid var(--line); border-radius: 26px; padding: 18px; margin-bottom: 16px; }
+.now { display: flex; gap: 16px; align-items: center; }
+.now .art { width: 84px; height: 84px; border-radius: 20px; background: var(--panel-2) center / cover; flex: none; box-shadow: 0 8px 24px rgba(0,0,0,.4); }
+.label { font-size: 12px; font-weight: 700; color: var(--teal); text-transform: uppercase; letter-spacing: 1.2px; }
+.now .name { font-size: 21px; font-weight: 700; margin: 4px 0; line-height: 1.15; }
+.muted { color: var(--muted); font-size: 14px; }
+.stats { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.stat { background: var(--panel); border: 1px solid var(--line); border-radius: 20px; padding: 14px 16px; }
+.stat b { display: block; font-size: 26px; font-weight: 700; margin-top: 2px; }
+.stat span { color: var(--muted); font-size: 13px; font-weight: 600; }
+.bar { height: 6px; border-radius: 3px; background: var(--panel-2); margin-top: 10px; overflow: hidden; }
+.bar i { display: block; height: 100%; border-radius: 3px; background: linear-gradient(90deg, var(--violet), var(--teal)); }
+h2 { font-size: 18px; font-weight: 700; margin: 26px 2px 12px; display: flex; align-items: baseline; gap: 8px; }
+h2 small { color: var(--muted); font-weight: 500; font-size: 14px; flex: 1; }
+h2 button { background: var(--panel-2); border: 1px solid var(--line); border-radius: 12px; padding: 7px 12px; font-size: 13px; font-weight: 600; }
+input[type=search] { width: 100%; padding: 13px 16px; border-radius: 16px; border: 1px solid var(--line); background: var(--panel); color: var(--ink);
+  font: inherit; font-size: 16px; margin-bottom: 14px; outline: none; }
+.games { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 14px; }
+.game { text-align: center; background: none; border: 0; padding: 0; }
+.icon { aspect-ratio: 1; border-radius: 20px; background: var(--panel-2) center / cover; display: grid; place-items: center;
+  font-size: 28px; font-weight: 800; color: var(--muted); border: 1px solid var(--line); }
+.game .title { font-size: 12.5px; font-weight: 600; margin-top: 7px; line-height: 1.2; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.game.playing .icon { outline: 3px solid var(--teal); outline-offset: 3px; }
+.empty, .pair { color: var(--muted); font-size: 15px; line-height: 1.5; }
+.pair { text-align: center; padding: 30px 10px; }
+.pair b { color: var(--ink); }
+.pair .big { font-size: 22px; font-weight: 700; color: var(--ink); margin-bottom: 10px; }
+.note { background: rgba(92,200,255,.08); border: 1px solid rgba(92,200,255,.25); border-radius: 18px; padding: 12px 14px; color: var(--muted); font-size: 14px; line-height: 1.45; margin-bottom: 14px; }
+/* Album */
+.photos { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; border-radius: 18px; overflow: hidden; }
+.photos button { aspect-ratio: 16 / 9; border: 0; padding: 0; background: var(--panel-2) center / cover; position: relative; }
+.photos button.new::after { content: ""; position: absolute; top: 6px; right: 6px; width: 8px; height: 8px; border-radius: 50%; background: var(--teal); }
+.photos button.video::before { content: ""; position: absolute; left: 50%; top: 50%; width: 30px; height: 30px; margin: -15px 0 0 -15px; border-radius: 50%;
+  background: rgba(0,0,0,.55) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='white' d='M9 7v10l8-5z'/%3E%3C/svg%3E") center / 20px no-repeat; }
+.older { display: block; margin: 14px auto 0; padding: 12px 22px; border-radius: 999px; border: 1px solid var(--line, rgba(255,255,255,.18)); background: transparent; color: inherit; font: inherit; }
+.viewer { position: fixed; inset: 0; z-index: 30; background: rgba(4,6,16,.96); display: flex; flex-direction: column; justify-content: center;
+  padding: calc(env(safe-area-inset-top) + 12px) 14px calc(env(safe-area-inset-bottom) + 18px); gap: 14px; }
+.viewer img { width: 100%; border-radius: 14px; }
+.viewer .row { display: flex; gap: 10px; }
+.btn { flex: 1; padding: 14px; border-radius: 16px; border: 1px solid var(--line); background: var(--panel-2); font-weight: 600; font-size: 15px; }
+.btn.main { background: linear-gradient(90deg, var(--violet), var(--teal)); color: #050816; border: 0; }
+.btn:disabled { opacity: .45; }
+/* Profile */
+.me { display: flex; gap: 16px; align-items: center; }
+.avatar { width: 76px; height: 76px; border-radius: 50%; background: var(--panel-2) center / cover; flex: none; border: 2px solid var(--line); display: grid; place-items: center; font-size: 30px; font-weight: 800; color: var(--muted); }
+.me .name { font-size: 22px; font-weight: 700; }
+.code { font-size: 14px; color: var(--muted); margin-top: 4px; letter-spacing: .5px; }
+.list { display: flex; flex-direction: column; gap: 2px; background: var(--panel); border: 1px solid var(--line); border-radius: 20px; overflow: hidden; }
+.item { display: flex; align-items: center; gap: 12px; padding: 11px 14px; background: var(--panel); }
+.item + .item { border-top: 1px solid var(--line); }
+.item .pic { width: 42px; height: 42px; border-radius: 12px; background: var(--panel-2) center / cover; flex: none; display: grid; place-items: center; font-weight: 800; color: var(--muted); }
+.item .pic.round { border-radius: 50%; }
+.item .main { flex: 1; min-width: 0; }
+.item .main b { display: block; font-size: 15px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.item .main span { font-size: 13px; color: var(--muted); }
+.item .side { font-size: 13px; color: var(--muted); font-weight: 600; white-space: nowrap; }
+.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); margin-right: 6px; }
+.dot.on { background: var(--green); } .dot.play { background: var(--teal); }
+/* Awards */
+.medal { width: 42px; height: 42px; border-radius: 50%; flex: none; display: grid; place-items: center; font-weight: 800; font-size: 13px; color: #1a1306; }
+.t0 { background: var(--bronze); } .t1 { background: var(--silver); } .t2 { background: var(--gold); }
+.left .medal { background: var(--panel-2); color: var(--muted); border: 1px dashed var(--line); }
+/* Settings */
+.set { display: flex; align-items: center; gap: 12px; padding: 13px 16px; background: var(--panel); min-height: 54px; }
+.set + .set { border-top: 1px solid var(--line); }
+.set label { flex: 1; font-size: 15px; font-weight: 500; }
+.set select { background: var(--panel-2); color: var(--ink); border: 1px solid var(--line); border-radius: 12px; padding: 8px 10px; font: inherit; font-size: 14px; max-width: 52%; }
+.set input[type=range] { width: 46%; accent-color: var(--teal); }
+.switch { position: relative; width: 50px; height: 30px; flex: none; }
+.switch input { position: absolute; inset: 0; opacity: 0; margin: 0; }
+.switch i { position: absolute; inset: 0; border-radius: 15px; background: var(--panel-2); border: 1px solid var(--line); transition: background .2s; pointer-events: none; }
+.switch i::after { content: ""; position: absolute; top: 3px; left: 3px; width: 22px; height: 22px; border-radius: 50%; background: var(--ink); transition: transform .2s; }
+.switch input:checked + i { background: var(--teal); }
+.switch input:checked + i::after { transform: translateX(20px); }
+.sets { border-radius: 20px; overflow: hidden; border: 1px solid var(--line); }
+fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+fieldset:disabled { opacity: .5; }
+footer { margin-top: 30px; text-align: center; }
+footer button { background: none; border: 1px solid var(--line); color: var(--muted); padding: 10px 16px; border-radius: 14px; font-size: 13px; }
+/* Tabs, sheet, toast */
+.tabs { position: fixed; left: 0; right: 0; bottom: 0; z-index: 20; display: grid; grid-template-columns: repeat(6, 1fr);
+  padding: 8px 6px calc(env(safe-area-inset-bottom) + 6px); background: rgba(10,14,34,.82); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); border-top: 1px solid var(--line); }
+.tabs button { background: none; border: 0; display: flex; flex-direction: column; align-items: center; gap: 3px; font-size: 11px; font-weight: 600; color: var(--muted); padding: 4px 0; position: relative; }
+.tabs svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.tabs button.on { color: var(--teal); }
+.tabs b { position: absolute; top: 0; left: 55%; min-width: 17px; height: 17px; padding: 0 5px; border-radius: 9px; background: var(--red); color: #fff; font-size: 11px; line-height: 17px; }
+.sheet { position: fixed; inset: 0; z-index: 40; background: rgba(4,6,16,.6); display: flex; align-items: flex-end; }
+.sheet > div { width: 100%; background: var(--panel); border-top: 1px solid var(--line); border-radius: 26px 26px 0 0; padding: 22px 18px calc(env(safe-area-inset-bottom) + 18px); display: flex; flex-direction: column; gap: 14px; }
+.sheet .head { display: flex; gap: 14px; align-items: center; }
+.sheet .head .icon { width: 72px; font-size: 26px; flex: none; }
+.sheet .head b { font-size: 19px; }
+.toast { position: fixed; left: 50%; bottom: calc(env(safe-area-inset-bottom) + 92px); transform: translateX(-50%); z-index: 50; background: var(--panel-2); border: 1px solid var(--line);
+  padding: 11px 16px; border-radius: 14px; font-size: 14px; font-weight: 600; box-shadow: 0 10px 30px rgba(0,0,0,.4); max-width: calc(100vw - 32px); text-align: center; }
+/* QR scanner */
+.scanner { position: fixed; inset: 0; z-index: 60; background: #000; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  padding: calc(env(safe-area-inset-top) + 16px) 18px calc(env(safe-area-inset-bottom) + 22px); gap: 18px; }
+.scanner .view { position: relative; width: min(84vw, 380px); aspect-ratio: 1; border-radius: 28px; overflow: hidden; background: var(--panel); }
+.scanner video { width: 100%; height: 100%; object-fit: cover; }
+.scanner .view::after { content: ""; position: absolute; inset: 14%; border: 3px solid var(--teal); border-radius: 22px; box-shadow: 0 0 0 999px rgba(0,0,0,.35); }
+.scanner p { color: var(--muted); font-size: 15px; text-align: center; line-height: 1.45; max-width: 340px; }
+.scanner .btn { flex: none; width: min(84vw, 380px); }
+.pair .btn { margin-top: 18px; width: 100%; }
+.pair .pairText { display: block; width: 100%; margin-top: 18px; padding: 12px 14px; border-radius: 14px; border: 1px solid var(--panel-2); background: var(--panel); color: var(--ink); font: inherit; font-size: 15px; }
+footer button + button { margin-left: 8px; }
+/* The screen */
+.watch { width: 100%; margin-bottom: 16px; }
+.screen { position: fixed; inset: 0; z-index: 70; background: #000; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px;
+  padding: calc(env(safe-area-inset-top) + 10px) 10px calc(env(safe-area-inset-bottom) + 14px); }
+.screen canvas { width: 100%; max-height: 80vh; aspect-ratio: 16 / 9; object-fit: contain; background: #05060c; border-radius: 12px; }
+.screen p { color: var(--muted); font-size: 14px; text-align: center; }
+.screen .btn { flex: none; width: min(90vw, 380px); }
+[hidden] { display: none !important; }
+/* Remote */
+.music { display: flex; gap: 14px; align-items: center; }
+.music .art { width: 76px; height: 76px; border-radius: 18px; background: var(--panel-2) center / cover; flex: none; }
+.music .mu { flex: 1; min-width: 0; }
+.music b { display: block; font-size: 16px; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.music .muted { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mubtn { display: flex; gap: 8px; margin: 10px 0 6px; }
+.mubtn button { flex: 1; padding: 8px; border-radius: 12px; border: 1px solid var(--line); background: var(--panel-2); font-size: 16px; }
+.music input { width: 100%; accent-color: var(--teal); }
+.pad { display: grid; grid-template-columns: 1fr auto 1fr; gap: 14px 8px; align-items: center; justify-items: center; touch-action: none; user-select: none; -webkit-user-select: none;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 26px; padding: 14px 10px; }
+.pad button, .fpad button { touch-action: none; border: 1px solid var(--line); background: var(--panel-2); font-weight: 700; color: var(--ink); padding: 0; -webkit-user-select: none; }
+.pad button.on, .fpad button.on { background: var(--teal); color: #050816; }
+.sh { grid-column: 1 / -1; justify-self: stretch; display: flex; gap: 8px; }
+.sh button { flex: 1; padding: 11px 0; border-radius: 12px; font-size: 13px; }
+.sh span { flex: .5; }
+.dpad, .abxy { display: grid; grid-template-columns: repeat(3, 42px); grid-template-rows: repeat(3, 42px); gap: 4px; }
+.dpad button { border-radius: 10px; }
+.abxy button { border-radius: 50%; }
+.mid { display: flex; flex-direction: column; gap: 10px; }
+.mid div { display: flex; gap: 8px; }
+.mid button { width: 40px; height: 40px; border-radius: 50%; font-size: 15px; }
+.stick { width: 112px; height: 112px; border-radius: 50%; background: var(--panel-2); border: 1px solid var(--line); position: relative; touch-action: none; }
+.stick i { position: absolute; left: 50%; top: 50%; width: 52px; height: 52px; margin: -26px 0 0 -26px; border-radius: 50%; background: linear-gradient(180deg, var(--violet), var(--teal)); pointer-events: none; }
+.typer { display: flex; gap: 8px; }
+.typer input { flex: 1; min-width: 0; padding: 13px 16px; border-radius: 16px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); font: inherit; font-size: 16px; outline: none; }
+.typer .btn { flex: none; }
+.rowb { display: flex; gap: 10px; margin-top: 10px; }
+/* The controller full screen, sideways like a Pro Controller (turned by CSS when the phone is upright) */
+.fpad { position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; z-index: 70; background: var(--night); touch-action: none; user-select: none; -webkit-user-select: none;
+  display: grid; grid-template-columns: 1fr auto 1fr; grid-template-rows: auto 1fr; padding: 12px 34px 12px; gap: 6px; }
+.fpad.rot { width: 100vh; height: 100vw; transform-origin: 0 0; transform: rotate(90deg) translateY(-100%); }
+.fsh { display: flex; gap: 10px; } .fsh.r { justify-self: end; }
+.fsh button { width: 86px; padding: 13px 0; border-radius: 14px; font-size: 14px; }
+.fpad .fx { width: 44px; height: 44px; border-radius: 50%; justify-self: center; color: var(--muted); }
+.fl, .fr { display: flex; flex-direction: column; justify-content: space-evenly; align-items: center; }
+.fpad .mid { align-self: center; }
+.fpad .stick { width: 112px; height: 112px; }
+.fpad .dpad, .fpad .abxy { grid-template-columns: repeat(3, 46px); grid-template-rows: repeat(3, 46px); gap: 4px; }
+.fpad .mid button { width: 46px; height: 46px; }
+</style>
+</head>
+<body>
+<div class="glow"></div>
+<header>
+  <img src="cards-192.png" alt="">
+  <h1 id="title">CardsNX</h1>
+  <span class="pill" id="pill"><i></i><span id="pillText">Connecting</span></span>
+</header>
+
+<section id="pairView" class="card pair" hidden>
+  <div class="big">Pair your Switch</div>
+  On your Switch open <b>CardsNX → Settings → Internet → Pair a phone</b>, then scan the code it shows, or paste its link or key here.
+  <button class="btn main" id="scanPair" hidden>Scan QR code</button>
+  <input id="pairText" class="pairText" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Pairing link or 32-character key">
+  <button class="btn" id="pairSave">Pair</button>
+  <p id="pairMsg" class="note"></p>
+</section>
+
+<main id="home" hidden>
+  <section class="card now">
+    <div class="art" id="nowArt"></div>
+    <div>
+      <div class="label" id="nowLabel">Now playing</div>
+      <div class="name" id="nowName">-</div>
+      <div class="muted" id="nowSince"></div>
+    </div>
+  </section>
+  <button class="btn main watch" id="watchBtn">Watch the screen</button>
+  <section class="stats">
+    <div class="stat"><span id="batLabel">Battery</span><b id="bat">-</b><div class="bar"><i id="batBar" style="width:0"></i></div></div>
+    <div class="stat"><span>Today</span><b id="today">-</b><div class="bar"><i id="todayBar" style="width:0"></i></div></div>
+  </section>
+  <h2>Your games <small id="gameCount"></small></h2>
+  <input type="search" id="search" placeholder="Search your games" autocomplete="off">
+  <div class="games" id="games"></div>
+  <p class="empty" id="gamesEmpty" hidden>Your games show up here once the Switch is on.</p>
+  <h2>Homebrew <small id="hbCount"></small></h2>
+  <div class="list" id="hbList" hidden></div>
+</main>
+
+<main id="remote" hidden>
+  <section class="card music">
+    <div class="art" id="muArt"></div>
+    <div class="mu"><div class="label">YouTube Music</div><b id="muTitle">-</b><span class="muted" id="muArtist"></span>
+      <div class="mubtn"><button data-mu="prev">⏮</button><button data-mu="toggle" id="muPlay">▶</button><button data-mu="next">⏭</button></div>
+      <input type="range" id="muVol" min="0" max="100" aria-label="Music volume"></div>
+  </section>
+  <div class="pad" id="pad">
+    <div class="sh"><button data-b="8">ZL</button><button data-b="6">L</button><span></span><button data-b="7">R</button><button data-b="9">ZR</button></div>
+    <div class="stick" data-stick="l"><i></i></div>
+    <div class="mid"><div><button data-b="11">−</button><button data-b="10">+</button></div><div><button data-b="19" aria-label="Capture">◼</button><button data-b="18" aria-label="HOME">⌂</button></div></div>
+    <div class="abxy"><button data-b="2" style="grid-area:1/2">X</button><button data-b="3" style="grid-area:2/1">Y</button><button data-b="0" style="grid-area:2/3">A</button><button data-b="1" style="grid-area:3/2">B</button></div>
+    <div class="dpad"><button data-b="13" style="grid-area:1/2">▲</button><button data-b="12" style="grid-area:2/1">◀</button><button data-b="14" style="grid-area:2/3">▶</button><button data-b="15" style="grid-area:3/2">▼</button></div>
+  </div>
+  <div class="rowb"><button class="btn" id="fullPad">Full screen controller</button></div>
+  <div class="fpad" id="fpad" hidden>
+    <div class="fsh"><button data-b="8">ZL</button><button data-b="6">L</button></div>
+    <button class="fx" id="fullExit" aria-label="Close">✕</button>
+    <div class="fsh r"><button data-b="7">R</button><button data-b="9">ZR</button></div>
+    <div class="fl"><div class="stick" data-stick="l"><i></i></div><div class="dpad"><button data-b="13" style="grid-area:1/2">▲</button><button data-b="12" style="grid-area:2/1">◀</button><button data-b="14" style="grid-area:2/3">▶</button><button data-b="15" style="grid-area:3/2">▼</button></div></div>
+    <div class="mid"><div><button data-b="11">−</button><button data-b="10">+</button></div><div><button data-b="19" aria-label="Capture">◼</button><button data-b="18" aria-label="HOME">⌂</button></div></div>
+    <div class="fr"><div class="abxy"><button data-b="2" style="grid-area:1/2">X</button><button data-b="3" style="grid-area:2/1">Y</button><button data-b="0" style="grid-area:2/3">A</button><button data-b="1" style="grid-area:3/2">B</button></div><div class="stick" data-stick="r"><i></i></div></div>
+  </div>
+  <h2>Type on your Switch</h2>
+  <p class="note">Open a text box on your Switch first, then type here and tap Send.</p>
+  <div class="typer"><input id="typeText" placeholder="Text to type" autocomplete="off" autocapitalize="off"><button class="btn main" id="typeSend">Send</button></div>
+  <div class="rowb"><button class="btn" data-key="42">Delete</button><button class="btn" data-key="40">Enter</button></div>
+  <h2>Switch</h2>
+  <div class="sets"><div class="set"><label for="bright">Brightness</label><input type="range" id="bright" min="5" max="100"></div></div>
+  <div class="rowb"><button class="btn" data-power="1">Sleep</button><button class="btn" data-power="3">Restart</button><button class="btn" data-power="2">Power off</button></div>
+  <div class="rowb"><button class="btn main" id="findMe">Find my Switch</button></div>
+</main>
+
+<main id="album" hidden>
+  <h2>Screenshots and videos <small id="photoCount"></small><button id="saveNew" hidden>Save new to Photos</button></h2>
+  <p class="note">New screenshots and videos come here by themselves while your Switch is online, and stay on this phone. A video comes as its picture: it plays on your Switch. iPhone only lets a web app put them in Photos when you tap Save.</p>
+  <div class="photos" id="photos"></div>
+  <button class="older" id="loadOlder" hidden>Load older</button>
+  <p class="empty" id="photosEmpty" hidden>No screenshots yet. Take one on your Switch and it shows up here.</p>
+</main>
+
+<main id="me" hidden>
+  <section class="card me">
+    <div class="avatar" id="meAvatar"></div>
+    <div>
+      <div class="name" id="meName">Your profile</div>
+      <div class="code" id="meCode"></div>
+    </div>
+  </section>
+  <section class="stats">
+    <div class="stat"><span>Played</span><b id="meHours">-</b></div>
+    <div class="stat"><span>Games</span><b id="meGames">-</b></div>
+  </section>
+  <h2>Most played</h2>
+  <div class="list" id="top"></div>
+  <h2>Friends <small id="friendCount"></small></h2>
+  <div class="list" id="friends"></div>
+  <p class="empty" id="friendsEmpty" hidden>No friends on this Switch yet.</p>
+</main>
+
+<main id="awards" hidden>
+  <p class="note" id="awardsOff" hidden>Achievements are turned off in CardsNX right now, so nothing new is earned. These are the ones you already have.</p>
+  <section class="stats">
+    <div class="stat"><span>Earned</span><b id="awEarned">-</b></div>
+    <div class="stat"><span>Points</span><b id="awPoints">-</b></div>
+  </section>
+  <h2>Earned</h2>
+  <div class="list" id="earned"></div>
+  <p class="empty" id="earnedEmpty" hidden>None yet.</p>
+  <h2>Still to earn</h2>
+  <div class="list left" id="left"></div>
+</main>
+
+<main id="settings" hidden>
+  <p class="note">These change CardsNX on your Switch straight away (or the next time HOME opens).</p>
+  <fieldset id="setForm"></fieldset>
+  <footer><button id="scanAgain">Scan a Switch's QR code</button><button id="forget">Unpair this Switch</button></footer>
+</main>
+
+<nav class="tabs" id="tabs" hidden>
+  <button data-tab="home" class="on"><svg viewBox="0 0 24 24"><path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>Home</button>
+  <button data-tab="remote"><svg viewBox="0 0 24 24"><path d="M7 6h10a5 5 0 0 1 5 5v2.5a3.5 3.5 0 0 1-6.3 2.1L14.5 14h-5l-1.2 1.6A3.5 3.5 0 0 1 2 13.5V11a5 5 0 0 1 5-5z"/><path d="M7 9v4M5 11h4"/><circle cx="16" cy="10" r=".6"/><circle cx="18" cy="12" r=".6"/></svg>Remote</button>
+  <button data-tab="album"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-8 8"/></svg>Album<b id="albumBadge" hidden></b></button>
+  <button data-tab="me"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg>Profile</button>
+  <button data-tab="awards"><svg viewBox="0 0 24 24"><circle cx="12" cy="9" r="6"/><path d="M8.5 14l-1.5 7 5-3 5 3-1.5-7"/></svg>Awards</button>
+  <button data-tab="settings"><svg viewBox="0 0 24 24"><path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/></svg>Settings</button>
+</nav>
+
+<div class="sheet" id="sheet" hidden>
+  <div>
+    <div class="head"><div class="icon" id="sheetIcon"></div><div><b id="sheetName"></b><div class="muted" id="sheetNote"></div></div></div>
+    <button class="btn main" id="sheetPlay">Play on Switch</button>
+    <button class="btn" id="sheetCancel">Cancel</button>
+  </div>
+</div>
+
+<div class="viewer" id="viewer" hidden>
+  <img id="viewImg" alt="">
+  <div><b id="viewGame"></b><div class="muted" id="viewWhen"></div></div>
+  <div class="row"><button class="btn main" id="viewSave">Save</button><button class="btn" id="viewDelete">Delete</button><button class="btn" id="viewClose">Close</button></div>
+</div>
+
+<div class="scanner" id="scanner" hidden>
+  <div class="view"><video id="scanVideo" playsinline muted></video></div>
+  <p id="scanMsg">Point it at the QR code on your Switch</p>
+  <button class="btn" id="scanCancel">Cancel</button>
+</div>
+
+<div class="screen" id="screenView" hidden>
+  <canvas id="screenCanvas" width="1280" height="720"></canvas>
+  <p id="screenMsg">Waiting for the game's picture… (HOME isn't sent, only games)</p>
+  <button class="btn" id="screenClose">Close</button>
+</div>
+
+<div class="toast" id="toast" hidden></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+const stored = (k, d) => { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } };
+const store = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
+
+// Pairing: the Switch's QR code opens this page with #k=<key>; it's kept on this phone only.
+// (The Switch serves this page itself on your network, so the key can also come in as #k=<key>.)
+const fromQr = new URLSearchParams(location.hash.slice(1)).get("k");
+if (fromQr && /^[0-9a-f]{32}$/.test(fromQr)) {
+  try { localStorage.setItem("homenx.key", fromQr); } catch {}
+  history.replaceState(null, "", location.pathname);
+}
+const key = (() => { try { return localStorage.getItem("homenx.key"); } catch { return null; } })();
+
+let state = null, online = false, ws = null, retry = 1000, tab = "home", newPhotos = 0;
+let games = stored("homenx.games", []), profile = stored("homenx.profile", null), friends = stored("homenx.friends", []);
+let awards = stored("homenx.awards", null), settings = null;
+let photos = [];
+const faces = new Map(); // friend id ("me": you) -> picture
+const parts = new Map(); // pictures arriving in parts
+
+// ---- Keeping pictures: IndexedDB (screenshots and faces).
+const db = new Promise((ok, no) => {
+  const r = indexedDB.open("homenx", 1);
+  r.onupgradeneeded = () => { r.result.createObjectStore("photos", { keyPath: "key" }); r.result.createObjectStore("faces", { keyPath: "id" }); };
+  r.onsuccess = () => ok(r.result);
+  r.onerror = () => no(r.error);
+});
+async function idb(name, mode, fn) {
+  const d = await db;
+  return new Promise((ok, no) => {
+    const tx = d.transaction(name, mode);
+    const req = fn(tx.objectStore(name));
+    tx.oncomplete = () => ok(req && req.result);
+    tx.onerror = () => no(tx.error);
+  });
+}
+const putIn = (name, v) => idb(name, "readwrite", (s) => s.put(v));
+const allIn = (name) => idb(name, "readonly", (s) => s.getAll());
+const dropFrom = (name, k) => idb(name, "readwrite", (s) => s.delete(k));
+
+// ---- Small helpers.
+const tinfoil = (tid) => tid ? `/icon/${tid}?key=${key}` : "";
+function hours(min) { return min < 60 ? `${min} min` : `${Math.floor(min / 60)} h${min % 60 && min < 600 ? ` ${min % 60}` : ""}`; }
+function since(ms) {
+  const m = Math.max(0, Math.round((Date.now() - ms) / 60000));
+  return m < 1 ? "just now" : m < 60 ? `for ${m} min` : `for ${Math.floor(m / 60)} h ${m % 60} min`;
+}
+function ago(sec) {
+  if (!sec) return "";
+  const m = Math.max(0, Math.round((Date.now() / 1000 - sec) / 60));
+  if (m < 60) return m < 2 ? "just now" : `${m} min ago`;
+  if (m < 1440) return `${Math.floor(m / 60)} h ago`;
+  const d = Math.floor(m / 1440);
+  return d < 31 ? `${d} day${d > 1 ? "s" : ""} ago` : new Date(sec * 1000).toLocaleDateString();
+}
+function shotWhen(k) { return k.length >= 12 ? `${k.slice(6, 8)}/${k.slice(4, 6)}/${k.slice(0, 4)} ${k.slice(8, 10)}:${k.slice(10, 12)}` : ""; }
+function friendCode(c) { const d = (c || "").replace(/\D/g, ""); return d.length === 12 ? `SW-${d.slice(0, 4)}-${d.slice(4, 8)}-${d.slice(8)}` : c || ""; }
+function setPill(text, cls) { $("pillText").textContent = text; $("pill").className = "pill " + (cls || ""); }
+let toastTimer = 0;
+function toast(text, ms = 2600) { $("toast").textContent = text; $("toast").hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => { $("toast").hidden = true; }, ms); }
+function send(o) {
+  if (ws && ws.readyState === 1 && online) { ws.send(JSON.stringify(o)); return true; }
+  return false;
+}
+function iconInto(box, tid, name) {
+  box.textContent = (name || "?").slice(0, 1);
+  if (!tid) return;
+  const img = new Image();
+  img.onload = () => { box.style.backgroundImage = `url("${img.src}")`; box.textContent = ""; };
+  img.src = tinfoil(tid);
+}
+
+// ---- Home: now playing, battery, today, games.
+function renderHome() {
+  const s = state || {};
+  const p = s.playing;
+  $("nowLabel").textContent = !online ? "Last seen" : p ? "Now playing" : "On the Switch";
+  $("nowName").textContent = p ? p.name : online ? "In HOME" : "Switch is asleep or off";
+  $("nowSince").textContent = p && p.since ? since(p.since) : "";
+  $("nowArt").style.backgroundImage = p && p.tid ? `url("${tinfoil(p.tid)}")` : "url('cards-192.png')";
+  if (typeof s.battery === "number") {
+    $("bat").textContent = s.battery + "%" + (s.charging ? " ⚡" : "");
+    $("batBar").style.width = s.battery + "%";
+    $("batLabel").textContent = s.charging ? "Charging" : "Battery";
+  }
+  if (typeof s.todayMinutes === "number") {
+    $("today").textContent = hours(s.todayMinutes);
+    $("todayBar").style.width = Math.min(100, s.todayMinutes / 3) + "%"; // (full at 5 hours)
+  }
+  const q = $("search").value.trim().toLowerCase();
+  const shown = games.filter((g) => !q || g.name.toLowerCase().includes(q));
+  $("gameCount").textContent = games.length || "";
+  $("gamesEmpty").hidden = games.length > 0;
+  $("games").replaceChildren(...shown.map((g) => {
+    const b = el("button", "game" + (p && p.tid === g.tid ? " playing" : ""));
+    const ic = el("div", "icon");
+    iconInto(ic, g.tid, g.name);
+    b.append(ic, el("div", "title", g.name));
+    b.onclick = () => openGame(g);
+    return b;
+  }));
+}
+
+let sheetGame = null;
+function openGame(g) {
+  sheetGame = g;
+  const playing = state && state.playing && state.playing.tid === g.tid;
+  $("sheetIcon").style.backgroundImage = "";
+  iconInto($("sheetIcon"), g.tid, g.name);
+  $("sheetName").textContent = g.name;
+  $("sheetNote").textContent = !online ? "Your Switch is offline" : playing ? "Playing now" : state && state.playing ? `Closes ${state.playing.name} first (the Switch asks)` : "Starts on your Switch";
+  $("sheetPlay").disabled = !online || playing;
+  $("sheet").hidden = false;
+}
+$("sheetPlay").onclick = () => {
+  if (sheetGame && send({ cmd: "launch", tid: sheetGame.tid })) toast(`Starting ${sheetGame.name}`);
+  $("sheet").hidden = true;
+};
+$("sheetCancel").onclick = () => { $("sheet").hidden = true; };
+$("sheet").onclick = (e) => { if (e.target === $("sheet")) $("sheet").hidden = true; };
+
+// ---- Album: screenshots kept on this phone.
+async function loadPhotos() {
+  try { photos = await allIn("photos"); } catch { photos = []; }
+  photos.sort((a, b) => b.key.localeCompare(a.key));
+  photos.forEach((p) => { p.url = URL.createObjectURL(p.blob); });
+  renderAlbum();
+}
+async function addPhoto(k, game, blob, video) {
+  if (photos.some((p) => p.key === k)) return;
+  const older = photos.length > 0 && k < photos[photos.length - 1].key; // (Load older: not new)
+  const p = { key: k, game, blob, saved: false, video: !!video };
+  try { await putIn("photos", { ...p }); } catch {}
+  p.url = URL.createObjectURL(blob);
+  p.fresh = !older;
+  photos.push(p);
+  photos.sort((a, b) => b.key.localeCompare(a.key));
+  while (photos.length > 600) { const old = photos.pop(); URL.revokeObjectURL(old.url); dropFrom("photos", old.key).catch(() => {}); }
+  if (tab !== "album" && !older) newPhotos++;
+  renderAlbum();
+}
+function renderAlbum() {
+  $("photoCount").textContent = photos.length || "";
+  $("photosEmpty").hidden = photos.length > 0;
+  $("saveNew").hidden = !photos.some((p) => !p.saved);
+  $("albumBadge").hidden = !newPhotos;
+  $("albumBadge").textContent = newPhotos;
+  $("loadOlder").hidden = !photos.length;
+  $("photos").replaceChildren(...photos.map((p) => {
+    const b = el("button", (p.fresh ? "new " : "") + (p.video ? "video" : ""));
+    b.style.backgroundImage = `url("${p.url}")`;
+    b.onclick = () => openPhoto(p);
+    return b;
+  }));
+}
+const fileOf = (p) => new File([p.blob], `CardsNX-${p.key}.jpg`, { type: "image/jpeg" });
+async function share(list) {
+  const files = list.map(fileOf);
+  if (navigator.canShare && navigator.canShare({ files })) {
+    try { await navigator.share({ files }); } catch { return false; }
+  } else {
+    for (const p of list) { const a = el("a"); a.href = p.url; a.download = `CardsNX-${p.key}.jpg`; a.click(); }
+  }
+  for (const p of list) { p.saved = true; p.fresh = false; putIn("photos", { key: p.key, game: p.game, blob: p.blob, saved: true }).catch(() => {}); }
+  renderAlbum();
+  return true;
+}
+let viewing = null;
+function openPhoto(p) {
+  viewing = p;
+  p.fresh = false;
+  $("viewImg").src = p.url;
+  $("viewGame").textContent = (p.video ? "Video (plays on your Switch) · " : "") + (p.game || (p.video ? "" : "Screenshot"));
+  $("viewWhen").textContent = shotWhen(p.key);
+  $("viewer").hidden = false;
+}
+$("viewSave").onclick = () => { if (viewing) share([viewing]); };
+$("viewClose").onclick = () => { $("viewer").hidden = true; renderAlbum(); };
+$("viewDelete").onclick = () => {
+  if (!viewing || !confirm("Delete it from this phone? (It stays on your Switch.)")) return;
+  photos = photos.filter((p) => p !== viewing);
+  URL.revokeObjectURL(viewing.url);
+  dropFrom("photos", viewing.key).catch(() => {});
+  $("viewer").hidden = true;
+  renderAlbum();
+};
+$("saveNew").onclick = () => share(photos.filter((p) => !p.saved).slice(0, 20));
+$("loadOlder").onclick = () => { if (photos.length) send({ cmd: "album", before: photos[photos.length - 1].key }); };
+
+// ---- Pictures arrive as base64 parts.
+async function onPic(m) {
+  const id = m.kind + ":" + m.key;
+  let p = parts.get(id);
+  if (!p || p.parts.length !== m.parts) { p = { parts: new Array(m.parts), got: 0, game: m.game, video: m.video }; parts.set(id, p); }
+  if (p.parts[m.part] == null) { p.parts[m.part] = m.data; p.got++; }
+  if (p.got < m.parts) return;
+  parts.delete(id);
+  const blob = await (await fetch("data:image/jpeg;base64," + p.parts.join(""))).blob();
+  if (m.kind === "photo") return addPhoto(m.key, p.game || "", blob, p.video);
+  const faceId = m.kind === "avatar" ? "me" : m.key;
+  putIn("faces", { id: faceId, blob }).catch(() => {});
+  if (faces.has(faceId)) URL.revokeObjectURL(faces.get(faceId));
+  faces.set(faceId, URL.createObjectURL(blob));
+  renderMe();
+}
+async function loadFaces() {
+  try { for (const f of await allIn("faces")) faces.set(f.id, URL.createObjectURL(f.blob)); } catch {}
+  renderMe();
+}
+
+// ---- Profile and friends.
+function renderMe() {
+  const p = profile;
+  $("meName").textContent = p && p.name ? p.name : "Your profile";
+  $("meCode").textContent = p ? friendCode(p.code) : "";
+  const av = $("meAvatar");
+  av.style.backgroundImage = faces.has("me") ? `url("${faces.get("me")}")` : "";
+  av.textContent = faces.has("me") ? "" : (p && p.name ? p.name.slice(0, 1) : "");
+  $("meHours").textContent = p ? hours(p.minutes) : "-";
+  $("meGames").textContent = p ? p.games : "-";
+  $("top").replaceChildren(...(p ? p.top : []).map((g) => {
+    const row = el("div", "item");
+    const pic = el("div", "pic");
+    iconInto(pic, g.tid, g.name);
+    const main = el("div", "main");
+    main.append(el("b", "", g.name), el("span", "", g.last ? `Last played ${ago(g.last)}` : ""));
+    row.append(pic, main, el("div", "side", hours(g.minutes)));
+    return row;
+  }));
+  $("top").hidden = !(p && p.top.length);
+  $("friendCount").textContent = friends.length ? `${friends.filter((f) => f.status).length} online` : "";
+  $("friendsEmpty").hidden = friends.length > 0;
+  $("friends").hidden = !friends.length;
+  const sorted = [...friends].sort((a, b) => (!!b.status - !!a.status) || (b.fav - a.fav) || a.name.localeCompare(b.name));
+  $("friends").replaceChildren(...sorted.map((f) => {
+    const row = el("div", "item");
+    const pic = el("div", "pic round", faces.has(f.id) ? "" : f.name.slice(0, 1));
+    if (faces.has(f.id)) pic.style.backgroundImage = `url("${faces.get(f.id)}")`;
+    const main = el("div", "main");
+    const line = el("span");
+    line.append(el("i", "dot" + (f.status === 2 ? " play" : f.status ? " on" : "")),
+      f.status === 2 ? "Playing online" : f.status ? "Online" : f.last ? `Online ${ago(f.last)}` : "Offline");
+    main.append(el("b", "", f.name + (f.fav ? " ★" : "")), line);
+    row.append(pic, main);
+    return row;
+  }));
+}
+
+// ---- Awards.
+function renderAwards() {
+  const a = awards;
+  $("awardsOff").hidden = !a || a.watching;
+  const earned = a ? [...a.earned].sort((x, y) => y.when - x.when) : [];
+  $("awEarned").textContent = a ? earned.length : "-";
+  $("awPoints").textContent = a ? earned.reduce((n, e) => n + [10, 25, 50][e.tier], 0) : "-";
+  $("earnedEmpty").hidden = !a || earned.length > 0;
+  const row = (e, left) => {
+    const r = el("div", "item");
+    const medal = el("div", "medal" + (left ? "" : " t" + e.tier), ["B", "S", "G"][e.tier]);
+    const main = el("div", "main");
+    main.append(el("b", "", e.name), el("span", "", [e.game, e.about].filter(Boolean).join(" · ")));
+    r.append(medal, main);
+    if (!left && e.when) r.append(el("div", "side", new Date(e.when * 1000).toLocaleDateString()));
+    return r;
+  };
+  $("earned").replaceChildren(...earned.map((e) => row(e, false)));
+  $("earned").hidden = !earned.length;
+  $("left").replaceChildren(...(a ? a.left : []).map((e) => row(e, true)));
+}
+
+// ---- Settings: a few of CardsNX's.
+const KNOBS = [
+  ["Look", [
+    ["style", "Style", ["Default", "Material 3", "Soft", "Snow"]],
+    ["layout", "Layout", ["Default", "Halo"]],
+    ["accent", "Highlight colour", ["White", "Blue", "Green", "Pink", "Orange", "Purple", "Gold"]],
+    ["glass", "Glass", ["Clear", "Frosted", "Dark"]],
+    ["launchStyle", "Launch animation", ["Card jump", "Splash screen", "Card zoom", "Card flip", "Dive in", "Off"]],
+    ["haze", "Background softness", [0, 80]],
+    ["motion", "Animations"],
+    ["bgMotion", "Moving background"]]],
+  ["Status bar", [["clock24", "24-hour clock"], ["showFree", "Free space"], ["showTemp", "Temperature"]]],
+  ["Sound", [["music", "Music"], ["musicVolume", "Music volume", [0, 100]], ["shuffle", "Shuffle"], ["sounds", "Sounds"], ["soundVolume", "Sound volume", [0, 100]]]],
+  ["Notifications", [["notificationCards", "Notification cards"]]],
+];
+const controls = {};
+function buildSettings() {
+  const form = $("setForm");
+  for (const [group, knobs] of KNOBS) {
+    form.append(el("h2", "", group));
+    const box = el("div", "sets");
+    for (const [k, label, opt] of knobs) {
+      const row = el("div", "set");
+      const id = "set-" + k;
+      const lab = el("label", "", label);
+      lab.htmlFor = id;
+      let input;
+      if (Array.isArray(opt) && typeof opt[0] === "string") {
+        input = el("select");
+        opt.forEach((name, i) => { const o = el("option", "", name); o.value = i; input.append(o); });
+        input.onchange = () => send({ cmd: "set", key: k, value: +input.value });
+        row.append(lab, input);
+      } else if (Array.isArray(opt)) {
+        input = el("input");
+        input.type = "range";
+        input.min = opt[0];
+        input.max = opt[1];
+        input.onchange = () => send({ cmd: "set", key: k, value: +input.value });
+        row.append(lab, input);
+      } else {
+        input = el("input");
+        input.type = "checkbox";
+        input.onchange = () => send({ cmd: "set", key: k, value: input.checked });
+        const sw = el("span", "switch");
+        sw.append(input, el("i"));
+        row.append(lab, sw);
+      }
+      input.id = id;
+      controls[k] = input;
+      box.append(row);
+    }
+    form.append(box);
+  }
+}
+function renderSettings() {
+  $("setForm").disabled = !online || !settings;
+  if (!settings) return;
+  for (const [k, v] of Object.entries(settings)) {
+    const c = controls[k];
+    if (!c || c === document.activeElement) continue;
+    if (c.type === "checkbox") c.checked = !!v; else c.value = v;
+  }
+}
+
+// ---- Tabs.
+const TITLES = { home: "CardsNX", remote: "Remote", album: "Album", me: "Profile", awards: "Awards", settings: "Settings" };
+function ask(t) {
+  if (t === "me") { send({ cmd: "profile" }); send({ cmd: "friends", have: [...faces.keys()].filter((id) => id !== "me") }); }
+  if (t === "awards") send({ cmd: "achievements" });
+  if (t === "settings") send({ cmd: "settings" });
+  if (t === "remote") { send({ cmd: "pad", b: 0 }); send({ cmd: "music" }); send({ cmd: "sys" }); }
+}
+function show(t) {
+  tab = t;
+  for (const id of Object.keys(TITLES)) $(id).hidden = id !== t;
+  for (const b of $("tabs").children) b.classList.toggle("on", b.dataset.tab === t);
+  $("title").textContent = TITLES[t];
+  if (t === "album") { newPhotos = 0; renderAlbum(); }
+  scrollTo(0, 0);
+  ask(t);
+}
+for (const b of $("tabs").children) b.onclick = () => show(b.dataset.tab);
+
+function render() { renderHome(); renderSettings(); }
+
+// ---- The connection (through the relay; the Switch keeps its own).
+function cameOnline() {
+  send({ cmd: "games" });
+  send({ cmd: "homebrew" });
+  send({ cmd: "album", after: photos.length ? photos[0].key : "" });
+  ask(tab);
+}
+// ---- The screen: the game's video as the Switch's recorder makes it (H.264), decoded here.
+// The Switch sends it while this asks (every 4 s); each message: a byte (1 a keyframe), then the frame.
+let watching = false, decoder = null, waitKey = true, screenTimer = 0, shown = 0;
+const screenCtx = $("screenCanvas").getContext("2d");
+function spsOf(u8) {
+  for (let i = 0; i + 4 < u8.length; i++)
+    if (u8[i] === 0 && u8[i + 1] === 0 && u8[i + 2] === 1 && (u8[i + 3] & 0x1f) === 7) return u8.subarray(i + 3, i + 7);
+  return null;
+}
+function onFrame(buf) {
+  if (!watching) return;
+  const u8 = new Uint8Array(buf);
+  const keyframe = u8[0] === 1, data = u8.subarray(1);
+  if (!decoder) {
+    const sps = keyframe ? spsOf(data) : null;
+    if (!sps) return;
+    const hex = (b) => b.toString(16).padStart(2, "0");
+    decoder = new VideoDecoder({
+      output: (frame) => {
+        const c = $("screenCanvas");
+        if (c.width !== frame.displayWidth) { c.width = frame.displayWidth; c.height = frame.displayHeight; }
+        screenCtx.drawImage(frame, 0, 0);
+        frame.close();
+        if (!shown++) $("screenMsg").textContent = "Live from your Switch";
+      },
+      error: () => { decoder = null; waitKey = true; },
+    });
+    decoder.configure({ codec: `avc1.${hex(sps[1])}${hex(sps[2])}${hex(sps[3])}`, optimizeForLatency: true });
+    waitKey = false;
+  }
+  if (decoder.decodeQueueSize > 8) waitKey = true; // (behind: catch up at the next keyframe)
+  if (waitKey && !keyframe) return;
+  waitKey = false;
+  try {
+    decoder.decode(new EncodedVideoChunk({ type: keyframe ? "key" : "delta", timestamp: Math.round(performance.now() * 1000), data }));
+  } catch { decoder = null; waitKey = true; }
+}
+function watch() {
+  if (!("VideoDecoder" in window)) { toast("This needs iOS 16.4 or newer"); return; }
+  if (!online) { toast("Your Switch is offline"); return; }
+  watching = true;
+  shown = 0;
+  $("screenMsg").textContent = "Waiting for the game's picture… (HOME isn't sent, only games)";
+  screenCtx.fillStyle = "#05060c";
+  screenCtx.fillRect(0, 0, $("screenCanvas").width, $("screenCanvas").height);
+  $("screenView").hidden = false;
+  send({ cmd: "screen" });
+  screenTimer = setInterval(() => send({ cmd: "screen" }), 4000);
+}
+function stopWatching() {
+  watching = false;
+  clearInterval(screenTimer);
+  send({ cmd: "screen_off" });
+  try { if (decoder) decoder.close(); } catch {}
+  decoder = null;
+  $("screenView").hidden = true;
+}
+$("watchBtn").onclick = watch;
+$("screenClose").onclick = stopWatching;
+
+function connect() {
+  setPill("Connecting");
+  ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws?key=${key}`);
+  ws.binaryType = "arraybuffer";
+  ws.onopen = () => { retry = 1000; if (watching) send({ cmd: "screen" }); };
+  ws.onmessage = (e) => {
+    if (e.data instanceof ArrayBuffer) { onFrame(e.data); return; }
+    let m;
+    try { m = JSON.parse(e.data); } catch { return; }
+    const was = online;
+    if (m.type === "hello") { online = m.online; if (m.state) state = m.state; }
+    else if (m.type === "online") online = m.online;
+    else if (m.type === "state") { online = true; batteryAlert(state, m); state = m; }
+    else if (m.type === "games") { games = (m.games || []).sort((a, b) => a.name.localeCompare(b.name)); store("homenx.games", games); }
+    else if (m.type === "pic") { onPic(m); return; }
+    else if (m.type === "profile") { profile = m; store("homenx.profile", m); renderMe(); }
+    else if (m.type === "friends") { friends = m.friends || []; store("homenx.friends", friends); renderMe(); }
+    else if (m.type === "achievements") { awards = m; store("homenx.awards", m); renderAwards(); }
+    else if (m.type === "settings") settings = m.values;
+    else if (m.type === "toast") toast(m.text);
+    else if (m.type === "alert") toast(m.text, 6000);
+    else if (m.type === "music") { music = m; renderMusic(); }
+    else if (m.type === "sys") { if (m.brightness >= 0 && document.activeElement !== $("bright")) $("bright").value = m.brightness; }
+    else if (m.type === "homebrew") { homebrew = m.list || []; renderHomebrew(); }
+    if (online && !was) cameOnline();
+    setPill(online ? "Switch online" : "Switch offline", online ? "on" : "off");
+    render();
+  };
+  ws.onclose = () => { online = false; setPill("Reconnecting", "off"); render(); setTimeout(connect, retry); retry = Math.min(retry * 2, 15000); };
+}
+
+// ---- Remote: the controller (its whole state each time), music, typing, the Switch itself.
+const held = new Set();
+const sticks = { l: [0, 0], r: [0, 0] };
+let padAt = 0, music = null, homebrew = [];
+function sendPad() {
+  let b = 0;
+  for (const n of held) b += 2 ** n;
+  padAt = Date.now();
+  const [x, y] = sticks.l.map((v) => +v.toFixed(2)), [rx, ry] = sticks.r.map((v) => +v.toFixed(2));
+  send({ cmd: "pad", b, x, y, rx, ry });
+}
+for (const btn of document.querySelectorAll(".pad [data-b], .fpad [data-b]")) {
+  const n = +btn.dataset.b;
+  const up = () => { if (held.delete(n)) { btn.classList.remove("on"); sendPad(); } };
+  btn.addEventListener("pointerdown", (e) => { e.preventDefault(); try { btn.setPointerCapture(e.pointerId); } catch {} held.add(n); btn.classList.add("on"); sendPad(); });
+  btn.addEventListener("pointerup", up);
+  btn.addEventListener("pointercancel", up);
+}
+for (const box of document.querySelectorAll("[data-stick]")) {
+  const s = sticks[box.dataset.stick], knob = box.firstElementChild;
+  const move = (e) => {
+    const r = box.getBoundingClientRect(), R = r.width / 2;
+    let dx = (e.clientX - r.left - R) / R, dy = (e.clientY - r.top - R) / R;
+    if (box.closest(".rot")) [dx, dy] = [dy, -dx]; // (the full screen pad is turned a quarter)
+    const d = Math.hypot(dx, dy);
+    if (d > 1) { dx /= d; dy /= d; }
+    s[0] = dx; s[1] = -dy;
+    knob.style.transform = `translate(${dx * R * 0.55}px, ${dy * R * 0.55}px)`;
+    if (Date.now() - padAt > 70) sendPad();
+  };
+  const letGo = () => { s[0] = s[1] = 0; knob.style.transform = ""; sendPad(); };
+  box.addEventListener("pointerdown", (e) => { e.preventDefault(); try { box.setPointerCapture(e.pointerId); } catch {} move(e); });
+  box.addEventListener("pointermove", (e) => { if (box.hasPointerCapture(e.pointerId)) move(e); });
+  box.addEventListener("pointerup", letGo);
+  box.addEventListener("pointercancel", letGo);
+}
+const fitPad = () => $("fpad").classList.toggle("rot", innerHeight > innerWidth);
+$("fullPad").onclick = () => { fitPad(); $("fpad").hidden = false; document.body.style.overflow = "hidden"; };
+$("fullExit").onclick = () => { $("fpad").hidden = true; document.body.style.overflow = ""; };
+addEventListener("resize", fitPad);
+setInterval(() => { if (tab === "remote" && (held.size || sticks.l.some(Boolean) || sticks.r.some(Boolean)) && Date.now() - padAt > 2500) sendPad(); }, 1000); // (held: the Switch lets go after 10 s of quiet)
+function renderMusic() {
+  const m = music || {};
+  $("muTitle").textContent = m.on ? m.title || "Nothing playing" : "Not running";
+  $("muArtist").textContent = m.on ? m.artist || "" : "Start YouTube Music on your Switch";
+  $("muPlay").textContent = m.playing ? "⏸" : "▶";
+  $("muArt").style.backgroundImage = ""; // (no picture: the Switch is the only host this page talks to)
+  if (m.on && document.activeElement !== $("muVol")) $("muVol").value = m.volume;
+  $("muVol").disabled = !m.on;
+}
+for (const b of document.querySelectorAll("[data-mu]")) b.onclick = () => send({ cmd: "music", a: b.dataset.mu });
+$("muVol").onchange = () => send({ cmd: "music", a: "volume", v: +$("muVol").value });
+setInterval(() => { if (tab === "remote" && !document.hidden) send({ cmd: "music" }); }, 4000);
+$("typeSend").onclick = () => { const t = $("typeText").value; if (t && send({ cmd: "type", text: t })) $("typeText").value = ""; };
+for (const b of document.querySelectorAll("[data-key]")) b.onclick = () => send({ cmd: "key", k: +b.dataset.key });
+$("bright").onchange = () => send({ cmd: "sys", brightness: +$("bright").value });
+for (const b of document.querySelectorAll("[data-power]")) b.onclick = () => {
+  const p = +b.dataset.power;
+  if (confirm({ 1: "Put your Switch to sleep?", 2: "Turn your Switch off?", 3: "Restart your Switch?" }[p])) send({ cmd: "power", p });
+};
+$("findMe").onclick = () => send({ cmd: "find" });
+// Alerts while this app is open: the battery (from the Switch's state); achievements and downloads come from the Switch.
+function batteryAlert(a, b) {
+  if (!a || typeof a.battery !== "number" || typeof b.battery !== "number") return;
+  if (!b.charging && b.battery <= 15 && (a.battery > 15 || a.charging)) toast(`Switch battery low: ${b.battery}%`, 6000);
+  if (b.charging && b.battery >= 100 && a.battery < 100) toast("Your Switch is fully charged", 6000);
+}
+// Homebrew (Home tab): open one on the Switch.
+function renderHomebrew() {
+  const q = $("search").value.trim().toLowerCase();
+  const list = homebrew.filter((h) => !q || h.name.toLowerCase().includes(q));
+  $("hbCount").textContent = homebrew.length || "";
+  $("hbList").hidden = !list.length;
+  $("hbList").replaceChildren(...list.map((h) => {
+    const row = el("div", "item");
+    const main = el("div", "main");
+    main.append(el("b", "", h.name), el("span", "", h.path.replace("sdmc:/switch/", "")));
+    row.append(el("div", "pic", h.name.slice(0, 1)), main);
+    row.onclick = () => { if (confirm(`Open ${h.name} on your Switch?`)) send({ cmd: "nro", path: h.path }); };
+    return row;
+  }));
+}
+$("search").addEventListener("input", renderHomebrew);
+
+$("search").addEventListener("input", renderHome);
+$("forget").addEventListener("click", () => {
+  if (!confirm("Unpair this Switch from this phone? Its screenshots stay here.")) return;
+  try { for (const k of ["homenx.key", "homenx.games", "homenx.profile", "homenx.friends", "homenx.awards"]) localStorage.removeItem(k); } catch {}
+  location.reload();
+});
+setInterval(renderHome, 30000); // (the "for 12 min" keeps up)
+
+// ---- Scanning the Switch's code in here (the Home Screen app keeps its own storage, apart from Safari's).
+let scanStream = null, scanning = false;
+const loadJsQR = () => window.jsQR ? Promise.resolve() : new Promise((ok, no) => {
+  const s = document.createElement("script");
+  s.src = "./jsQR.js";
+  s.onload = ok;
+  s.onerror = no;
+  document.head.append(s);
+});
+function stopScan() {
+  scanning = false;
+  if (scanStream) scanStream.getTracks().forEach((t) => t.stop());
+  scanStream = null;
+  $("scanner").hidden = true;
+}
+async function startScan() {
+  $("scanner").hidden = false;
+  $("scanMsg").textContent = "Point it at the QR code on your Switch";
+  const video = $("scanVideo");
+  try {
+    scanStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" }, audio: false });
+  } catch {
+    $("scanMsg").textContent = "The camera isn't allowed. Allow it for this app (Settings > Safari > Camera), then try again.";
+    return;
+  }
+  video.srcObject = scanStream;
+  await video.play().catch(() => {});
+  let detector = null;
+  try { if ("BarcodeDetector" in window) detector = new BarcodeDetector({ formats: ["qr_code"] }); } catch {}
+  if (!detector) {
+    try { await loadJsQR(); } catch { $("scanMsg").textContent = "Couldn't load the scanner."; return; }
+  }
+  const canvas = document.createElement("canvas");
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  scanning = true;
+  const tick = async () => {
+    if (!scanning) return;
+    let text = null;
+    if (video.readyState >= 2 && video.videoWidth) {
+      try {
+        if (detector) {
+          const codes = await detector.detect(video);
+          text = codes.length ? codes[0].rawValue : null;
+        } else {
+          const w = 480, h = Math.round(480 * video.videoHeight / video.videoWidth);
+          canvas.width = w;
+          canvas.height = h;
+          ctx.drawImage(video, 0, 0, w, h);
+          const found = jsQR(ctx.getImageData(0, 0, w, h).data, w, h, { inversionAttempts: "dontInvert" });
+          text = found ? found.data : null;
+        }
+      } catch {}
+    }
+    const m = text && (text.match(/[#&?]k=([0-9a-f]{32})\b/) || text.match(/^([0-9a-f]{32})$/));
+    if (m) {
+      stopScan();
+      try {
+        if (m[1] !== key) for (const k of ["homenx.games", "homenx.profile", "homenx.friends", "homenx.awards"]) localStorage.removeItem(k);
+        localStorage.setItem("homenx.key", m[1]);
+      } catch {}
+      location.reload();
+      return;
+    }
+    if (text) $("scanMsg").textContent = "That's not a CardsNX code. Use Pair a phone on your Switch.";
+    setTimeout(tick, 150);
+  };
+  tick();
+}
+if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) $("scanPair").hidden = false;
+$("scanPair").onclick = startScan;
+// Typing it in: the link the Switch shows, or just the key.
+function pairWith(text) {
+  const t = (text || "").trim();
+  const m = t.match(/[#&?]k=([0-9a-fA-F]{32})\b/) || t.match(/^([0-9a-fA-F]{32})$/);
+  if (!m) { $("pairMsg").textContent = "That's not a pairing link or key. Use Pair a phone on your Switch."; return; }
+  const k = m[1].toLowerCase();
+  try {
+    if (k !== key) for (const x of ["homenx.games", "homenx.profile", "homenx.friends", "homenx.awards"]) localStorage.removeItem(x);
+    localStorage.setItem("homenx.key", k);
+  } catch {}
+  location.reload();
+}
+$("pairSave").onclick = () => pairWith($("pairText").value);
+$("pairText").addEventListener("keydown", (e) => { if (e.key === "Enter") pairWith($("pairText").value); });
+$("scanAgain").onclick = startScan;
+$("scanCancel").onclick = stopScan;
+
+if (!key) {
+  $("pairView").hidden = false;
+  setPill("Not paired");
+} else {
+  $("tabs").hidden = false;
+  buildSettings();
+  show("home");
+  renderMe();
+  renderAwards();
+  loadPhotos().then(loadFaces).finally(connect);
+}
+</script>
+</body>
+</html>

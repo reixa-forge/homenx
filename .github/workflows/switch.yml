@@ -163,6 +163,7 @@ jobs:
           bash tests/run_cards_personalization.sh
           bash tests/run_lan_companion.sh
           python3 tools/check_cards_lang.py
+          python3 tools/check_companion_page.py
 
       - name: Set xmake env
         run: echo "XMAKE_GLOBALDIR=${{ runner.workspace }}/xmake-global" >> "$GITHUB_ENV"
@@ -233,6 +234,8 @@ jobs:
           # and GameTDB index, where the menu looks for them.
           mkdir -p dist/frontend/switch/CardsNX/cards
           cp -r build/cards-romfs/. dist/frontend/switch/CardsNX/cards/
+          # The phone page the Switch serves on the LAN (port 8765).
+          mkdir -p dist/frontend/switch/CardsNX/companion && cp -r projects/companion/web/. dist/frontend/switch/CardsNX/companion/
           # HomeNX Toggle reads this to know which frontend build is installed.
           echo "build $HOMENX_BUILD" > dist/frontend/switch/CardsNX/homenx-build.txt
           # Its version to show (NXToggle: "v2.1"), from VERSION; updates still compare the build number.
@@ -244,6 +247,7 @@ jobs:
           # Sphaira), 13 MB instead of 50 MB. An existing install keeps those.
           test -s dist/frontend/switch/CardsNX/bin/menu/main  # (HOME itself: never ship a zip without it)
           test -s dist/frontend/switch/CardsNX/bin/cardsnx.nro
+          test -s dist/frontend/switch/CardsNX/companion/index.html
           cd dist/frontend && zip -r "$GITHUB_WORKSPACE/out/HomeNX-full.zip" atmosphere switch
           zip -r "$GITHUB_WORKSPACE/out/HomeNX-frontend.zip" atmosphere switch             -x 'switch/CardsNX/sounds/*' 'switch/CardsNX/espeak-ng-data/*' 'switch/CardsNX/bin/sphaira.nro'
           # NXToggle from before the folder move (switch/SwitchU) takes only switch/SwitchU/ and gives up
