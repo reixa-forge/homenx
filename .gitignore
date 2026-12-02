@@ -22,3 +22,6 @@ compile_commands.json
 romfs/bin/sphaira.nro
 projects/menu/src/generated/
 *.ovl
+
+# Android release signing key backup (never commit)
+keys/
