@@ -141,3 +141,6 @@ Page: **(a) adapt the existing page (chosen)**, not (b) write a new one.
 - Host-side unit tests for: HTTP request parsing, path sanitising, WebSocket accept key (RFC 6455 example:
   `dGhlIHNhbXBsZSBub25jZQ==` → `s3pPLMBiTxaQ9kYGzzhZRbK+xOo=`), frame encode/decode — keep these pieces in a
   header with no libnx dependency so `tests/` can build them.
+
+## Addendum (2026-12-02, after the final review)
+WebCodecs (`VideoDecoder`) is secure-context only, so the page's screen watching doesn't work over plain http. The user chose a browser fallback: when `VideoDecoder` is missing, the page plays the same H.264 stream through Media Source Extensions (`ManagedMediaSource` on Safari) using the vendored jmuxer 2.1.4 (MIT). Slightly higher latency than WebCodecs is accepted. The daemon side is unchanged.

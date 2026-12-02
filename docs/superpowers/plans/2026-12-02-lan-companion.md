@@ -177,3 +177,23 @@
 - [ ] **Step 2: Text:** comment at ~367: the daemon serves the companion on the LAN (port 8765), no relay. Toggle description: `Your Switch on your phone, on the same Wi‑Fi: what's playing, the battery and your games`. Replace the `openCompanionQr` comment (drop "adds the app to its Home Screen"). PRIVACY.md: the companion talks to the Switch directly on your network; nothing goes to any server; traffic is unencrypted on your Wi‑Fi.
 - [ ] **Step 3: Verify** `grep -n "pages.dev/app\|workers.dev" projects/cards/src/CardsActivity.cpp PRIVACY.md README.md` → no output; `python3 tools/check_cards_lang.py` passes; `bash tests/run_cards_personalization.sh` passes (if `nlohmann/json.hpp` is missing on the host, install `nlohmann-json3-dev` or note it in the report).
 - [ ] **Step 4: Commit** — "cards: pair the companion with the Switch's LAN address".
+
+### Task 6: Screen watching over plain http (MSE fallback)
+
+Added after the final review: WebCodecs (`VideoDecoder`) exists only in secure contexts, so on `http://<switch-ip>:8765` screen watching was dead. The user chose a browser fallback. Media Source Extensions (and Safari's `ManagedMediaSource`) are not secure-context gated.
+
+**Files:**
+- Create: `projects/companion/web/jmuxer.min.js` (jmuxer `2.1.4`, `dist/jmuxer.min.js`, MIT, from npm), `projects/companion/web/LICENSE.jmuxer`
+- Modify: `projects/companion/web/index.html` (the screen section: `onFrame`, `watch`, `stopWatching`, the screen view markup, and the C1 interim hiding of the Watch button)
+- Modify: `THIRD_PARTY_NOTICES.md` (jmuxer 2.1.4, MIT)
+- Create: `tests/companion_screen_smoke.py` (manual/dev check, not wired into CI: needs Google Chrome)
+
+**Interfaces:**
+- Consumes: binary WebSocket messages from the Switch, unchanged: byte 0 = `1` for a keyframe else `0`, then one H.264 Annex-B access unit; the page sends `{"cmd":"screen"}` every 4 s while watching.
+- Produces: in the page, `watch()` picks the path: `"VideoDecoder" in window` → existing WebCodecs canvas path, unchanged; else `window.ManagedMediaSource || window.MediaSource` → MSE path; else the existing "not available" message.
+
+- [ ] **Step 1: Write the smoke test** `tests/companion_screen_smoke.py` (Python Playwright, `executable_path="/opt/google/chrome/chrome"` overridable by env `CHROME`): generate a 3 s 640x360 30 fps H.264 Annex-B stream with ffmpeg (`-c:v libx264 -profile:v high -g 30 -bsf:v h264_mp4toannexb -f h264`), split it into access units (keyframe flag = AU contains NAL type 5). Serve `projects/companion/web` with `http.server` on 127.0.0.1. `add_init_script`: delete `window.VideoDecoder` and `window.EncodedVideoChunk` (forces the MSE path), set `localStorage["homenx.key"]` to 32 hex, and replace `window.WebSocket` with a fake that opens, sends `{"type":"hello","online":true,"state":null}`, and after it receives `{"cmd":"screen"}` delivers the access units as `ArrayBuffer`s at 30 fps. Click the Watch control. Assert within 10 s: the MSE `<video>` has `readyState >= 2` and `currentTime > 0`, and no page errors. A second case without deleting `MediaSource` *and* `ManagedMediaSource` too → the "not available" message shows and no exception.
+- [ ] **Step 2: Run** `python3 tests/companion_screen_smoke.py` — expected: FAIL (no MSE path yet).
+- [ ] **Step 3: Implement** in `index.html`: load `./jmuxer.min.js` lazily (inject a `<script>` once, on the first MSE watch). MSE path: a `<video muted playsinline autoplay>` in the screen view (set `disableRemotePlayback = true` for ManagedMediaSource), `new JMuxer({ node: video, mode: "video", flushingTime: 0, clearBuffer: true, debug: false })`; wait for the first keyframe, then `feed({ video: data })` per frame; keep latency low — when `buffered.end(last) - currentTime > 0.5`, jump `currentTime` to `end - 0.1`; `stopWatching()` destroys the muxer and hides the video. The Watch button is shown when either path exists; the canvas path stays the first choice. Remove the interim hide rule only where MSE now covers it.
+- [ ] **Step 4: Verify** `python3 tests/companion_screen_smoke.py` passes both cases; `python3 tools/check_companion_page.py` passes (jmuxer has no external hosts); node syntax check of inline scripts.
+- [ ] **Step 5: Commit** — "companion: watch the screen over plain http (MSE fallback)".
