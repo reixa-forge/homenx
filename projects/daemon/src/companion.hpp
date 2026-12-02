@@ -1,13 +1,16 @@
 #pragma once
-// The companion web app (homenx.pages.dev/app): this Switch's side. With CardsNX's Settings >
+// The companion web app: this Switch's side, served on the home network. With CardsNX's Settings >
 // Internet > Companion app on (config/CardsNX/companion.json: {"enabled":true,"key":"<32 hex>"}),
-// it stays connected to the relay (the homenx-companion worker, in the room the key names) and sends
-// what's playing, the battery and today's play time, and each new screenshot. The web app asks for
-// the rest ({"cmd":...}): games, launch (main.cpp hands it to the menu), album, profile, friends,
+// the daemon listens on port 8765 (lan_server.hpp): a phone on the same Wi-Fi opens the page
+// (sdmc:/switch/CardsNX/companion), the title icons (/icon/<tid>) and a WebSocket (/ws), each with
+// ?key=. Up to 2 phones at once. Each gets a hello with the last state, then what's playing, the
+// battery and today's play time, and each new screenshot. The web app asks for the rest
+// ({"cmd":...}): games, launch (main.cpp hands it to the menu), album, profile, friends,
 // achievements, settings and set (CardsNX takes config/CardsNX/companion_set.json). Pictures go as
 // base64 parts ({"type":"pic"}). It uses the Discord status's network pieces (presence.hpp): the
-// newlib heap, the small WebSocket client, the shared network start.
+// newlib heap (the server's buffers too) and the shared network start.
 #include "achievements_watch.hpp"
+#include "lan_server.hpp"
 #include "presence.hpp"
 #include "remote.hpp"
 #include <switube/ipc_protocol.h>
@@ -20,8 +23,11 @@
 namespace switchu::daemon::companion {
 namespace detail {
 using namespace switchu::daemon::presence::detail;
+using switchu::daemon::lan::LanServer;
 
-inline constexpr const char* kRelayHost = "homenx-companion.4demsher.workers.dev";
+inline constexpr uint16_t kPort = 8765;
+inline constexpr const char* kPageDir = "sdmc:/switch/CardsNX/companion"; // (no trailing slash: the server adds it)
+inline constexpr size_t kMaxPhones = 2;
 inline constexpr const char* kPhoneSettings = "sdmc:/config/CardsNX/companion_set.json";
 inline constexpr const char* kCardsSettings = "sdmc:/config/CardsNX/settings.json";
 inline Thread g_thread;
@@ -52,6 +58,31 @@ inline Cfg readCfg() {
         c.enabled = false;
     }
     return c;
+}
+
+inline u64 msNow() { return armTicksToNs(armGetSystemTick()) / 1'000'000ULL; }
+
+// What the phones sent and who came in, kept until the companion thread's loop answers them (a
+// picture's sending pumps the server too: see roomToSend). The phones' ids: the newest few (one
+// that's gone has nothing waiting). Only the companion thread touches these.
+inline std::vector<std::string> g_inbox;
+inline std::vector<int> g_joined, g_phoneIds;
+
+// Text queued for a phone past 256 KB drops it, and a picture is many 96 KB parts: before each
+// part, wait (pumping, so the page and icons are still served) until every phone has at most
+// 64 KB still to take. After 5 s it goes anyway (a phone that stopped reading is dropped by the
+// server). False when no phone is left.
+inline bool roomToSend(LanServer& gw) {
+    constexpr size_t kRoom = 64 * 1024;
+    const u64 until = msNow() + 5000;
+    while (gw.phones()) {
+        size_t most = 0;
+        for (const int id : g_phoneIds) most = std::max(most, gw.pendingBytes(id));
+        if (most <= kRoom || msNow() > until || !g_run.load()) return true;
+        svcSleepThread(5'000'000ULL);
+        gw.pump(g_inbox, g_joined);
+    }
+    return false;
 }
 
 inline std::string hex16(u64 v) {
@@ -118,10 +149,10 @@ inline size_t base64(const u8* in, size_t n, char* out) {
     return k;
 }
 
-// A JPEG to the phone, in parts of up to 96 KB of base64 (the relay takes 512 KB a message):
+// A JPEG to the phones, in parts of up to 96 KB of base64 (each waits for room: roomToSend):
 // {"type":"pic","kind":...,"key":...,<meta>"part":i,"parts":n,"data":"..."}; `meta` is more fields,
 // each with its comma. All of it in newlib's heap.
-inline bool sendPicture(Gateway& gw, const char* kind, const std::string& key, const std::string& meta, const u8* jpg, size_t n) {
+inline bool sendPicture(LanServer& gw, const char* kind, const std::string& key, const std::string& meta, const u8* jpg, size_t n) {
     constexpr size_t kPart = 96 * 1024; // (a multiple of 4)
     const size_t textLen = (n + 2) / 3 * 4;
     char* text = static_cast<char*>(nlMalloc(textLen + 1));
@@ -133,6 +164,10 @@ inline bool sendPicture(Gateway& gw, const char* kind, const std::string& key, c
     char* msg = static_cast<char*>(nlMalloc(room + kPart + 2));
     bool ok = msg != nullptr;
     for (size_t i = 0; ok && i < parts; ++i) {
+        if (!roomToSend(gw)) {
+            ok = false;
+            break;
+        }
         const size_t from = i * kPart, len = std::min(kPart, textLen - from);
         size_t k = static_cast<size_t>(std::snprintf(msg, room, "%s\"part\":%u,\"parts\":%u,\"data\":\"", head.c_str(),
                                                      static_cast<unsigned>(i), static_cast<unsigned>(parts)));
@@ -140,7 +175,7 @@ inline bool sendPicture(Gateway& gw, const char* kind, const std::string& key, c
         k += len;
         msg[k++] = '"';
         msg[k++] = '}';
-        ok = gw.sendText(msg, k);
+        gw.sendText(msg, k);
     }
     nlFree(msg);
     nlFree(text);
@@ -198,8 +233,9 @@ inline std::vector<Shot> newShots(const std::string& after, size_t most, u64* co
 
 // Each one as a "photo" picture with its game's name; the newest key sent back. A video goes as
 // its Album thumbnail marked "video" (the video itself, tens of MB, plays on the Switch).
-inline std::string sendShots(Gateway& gw, const std::vector<Shot>& shots, std::string newest) {
+inline std::string sendShots(LanServer& gw, const std::vector<Shot>& shots, std::string newest) {
     for (const Shot& s : shots) {
+        if (!gw.phones()) break; // (they left: the rest stay new for next time)
         const bool video = isVideo(s.entry);
         const u64 size = video ? 0x50000 : s.entry.size;
         if (size && size <= 0x200000) {
@@ -240,7 +276,7 @@ inline std::string friendCode(AccountUid uid) {
     return code;
 }
 
-inline void sendProfile(Gateway& gw) {
+inline void sendProfile(LanServer& gw) {
     const AccountUid uid = user();
     std::string name;
     u8* avatar = nullptr;
@@ -329,7 +365,7 @@ inline Result getFriendList(Service* s, AccountUid uid, FriendImpl* list, s32& c
 }
 
 // The list, then the pictures the phone doesn't have yet (`have`: their ids).
-inline void sendFriends(Gateway& gw, const std::vector<std::string>& have) {
+inline void sendFriends(LanServer& gw, const std::vector<std::string>& have) {
     const AccountUid uid = user();
     auto* list = static_cast<FriendImpl*>(nlCalloc(kMaxFriends, sizeof(FriendImpl)));
     if (!list || !accountUidIsValid(&uid)) {
@@ -630,7 +666,7 @@ inline void wantScreen() {
 }
 
 // One message from the phone.
-inline void answer(Gateway& gw, const std::string& text) {
+inline void answer(LanServer& gw, const std::string& text) {
     const auto m = nlohmann::json::parse(text, nullptr, false);
     if (!m.is_object() || !m.contains("cmd") || !m["cmd"].is_string()) return;
     const std::string cmd = m["cmd"].get<std::string>();
@@ -708,16 +744,29 @@ inline void answer(Gateway& gw, const std::string& text) {
 }
 
 inline void threadFunc(void*) {
-    Gateway gw;
+    // Every buffer the server holds goes to newlib's heap (the global one is HOME's 2 MB: see
+    // presence.hpp's nlMalloc). Set before the server exists, so none is held yet.
+    switchu::daemon::lan::setByteHeap(nlMalloc, nlFree);
+    LanServer gw;
+    switchu::daemon::lan::ServerConfig scfg;
+    scfg.port = kPort;
+    scfg.root = kPageDir;
+    scfg.maxPhones = kMaxPhones;
+    scfg.icon = [](uint64_t tid) { return switchu::control_cache::readIcon(tid); };
+    scfg.nowMs = msNow;
     Cfg cfg;
     bool pmUp = false, albumKnown = false;
-    u64 cfgAt = 0, retryAt = 0, stateAt = 0, sentAt = 0, lastTick = 0, playedMs = 0, albumAt = 0, albumCount = 0;
+    u64 cfgAt = 0, startAt = 0, stateAt = 0, sentAt = 0, lastTick = 0, playedMs = 0, albumAt = 0, albumCount = 0;
     u64 seenTid = 0, hbAt = 0;
     long long sinceMs = 0;
-    int failures = 0, day = 0;
-    std::string lastSent, name, hbPath, albumNewest;
+    int day = 0;
+    std::string lastSent, name, hbPath, albumNewest, serverKey;
     std::vector<std::string> msgs;
-    auto now = []() { return armTicksToNs(armGetSystemTick()) / 1'000'000ULL; };
+    std::vector<int> joined;
+    auto now = msNow;
+    g_inbox.clear();
+    g_joined.clear();
+    g_phoneIds.clear();
     while (g_run.load()) {
         try {
             const u64 t = now();
@@ -726,7 +775,10 @@ inline void threadFunc(void*) {
                 cfgAt = t + 10000;
             }
             if (!cfg.enabled) {
-                if (gw.isOpen()) gw.close();
+                if (gw.listening()) gw.stop();
+                g_inbox.clear();
+                g_joined.clear();
+                g_phoneIds.clear();
                 svcSleepThread(1'000'000'000ULL);
                 continue;
             }
@@ -735,19 +787,33 @@ inline void threadFunc(void*) {
                 svcSleepThread(5'000'000'000ULL);
                 continue;
             }
-            if (!gw.isOpen()) {
-                if (t < retryAt) {
+            if (!gw.listening()) {
+                if (t < startAt) {
                     svcSleepThread(500'000'000ULL);
                     continue;
                 }
-                if (!gw.open(kRelayHost, "/switch?key=" + cfg.key)) {
-                    ++failures;
-                    retryAt = t + std::min<u64>(60000, 5000ULL * static_cast<u64>(failures));
+                scfg.key = cfg.key;
+                if (!gw.start(scfg)) {
+                    startAt = t + 5000;
                     continue;
                 }
-                failures = 0;
-                lastSent.clear();
+                serverKey = cfg.key;
+            } else if (cfg.key != serverKey) {
+                gw.setKey(cfg.key);
+                serverKey = cfg.key;
             }
+            // The phones: who came in (each gets a hello with the last state), what they asked.
+            gw.pump(g_inbox, g_joined);
+            msgs.clear();
+            joined.clear();
+            msgs.swap(g_inbox);
+            joined.swap(g_joined);
+            for (const int id : joined) {
+                g_phoneIds.push_back(id);
+                if (g_phoneIds.size() > 4) g_phoneIds.erase(g_phoneIds.begin());
+                gw.sendTextTo(id, "{\"type\":\"hello\",\"online\":true,\"state\":" + (lastSent.empty() ? std::string("null") : lastSent) + "}");
+            }
+            const bool phones = gw.phones() > 0;
             // Played today: counted here while software runs (since the Switch started).
             const u64 tid = pmUp ? runningGame() : 0;
             if (lastTick && tid) playedMs += std::min<u64>(t - lastTick, 5000);
@@ -787,15 +853,21 @@ inline void threadFunc(void*) {
                 const std::string state = "{\"type\":\"state\",\"playing\":" + playing + ",\"battery\":" + std::to_string(battery)
                                         + ",\"charging\":" + (charger != PsmChargerType_Unconnected ? "true" : "false")
                                         + ",\"todayMinutes\":" + std::to_string(playedMs / 60000) + "}";
-                // Sent when it changes, and every 25 s anyway (it keeps the connection alive).
-                if (state != lastSent || t - sentAt > 25000) {
+                // Sent when it changes, and every 25 s anyway. With no phone it's only kept (for
+                // the next one's hello).
+                if (!phones) {
+                    lastSent = state;
+                } else if (state != lastSent || t - sentAt > 25000) {
                     gw.sendText(state);
                     lastSent = state;
                     sentAt = t;
                 }
             }
-            // A new screenshot goes to the phone straight away (one it misses, it asks for later).
-            if (t >= albumAt) {
+            // A new screenshot goes to the phones straight away (one they miss, they ask for later).
+            // With no phone, nothing: the count starts again when one comes.
+            if (!phones) {
+                albumKnown = false;
+            } else if (t >= albumAt) {
                 albumAt = t + 5000;
                 u64 count = 0;
                 newShots("", 0, &count);
@@ -808,15 +880,9 @@ inline void threadFunc(void*) {
                 }
                 albumCount = count;
             }
-            msgs.clear();
-            if (!gw.poll(msgs)) {
-                ++failures;
-                retryAt = now() + std::min<u64>(60000, 5000ULL * static_cast<u64>(failures));
-                continue;
-            }
             for (const std::string& m : msgs) answer(gw, m);
             remote::idle();
-            { // alerts (achievements, downloads) to the phone
+            { // alerts (achievements, downloads) to the phones
                 std::vector<std::string> alerts;
                 {
                     std::lock_guard lock(achievements_watch::g_alertMu);
@@ -836,17 +902,23 @@ inline void threadFunc(void*) {
                 out.swap(g_frames);
             }
             for (Frame& f : out) {
-                if (gw.isOpen() && !gw.sendBinary(f.data, f.size)) gw.close();
+                if (gw.phones()) gw.sendBinary(f.data, f.size); // (it copies; a phone still taking the last one skips it)
                 nlFree(f.data);
             }
-            svcSleepThread(g_screenWanted.load() ? 8'000'000ULL : 200'000'000ULL);
+            svcSleepThread(g_screenWanted.load() ? 8'000'000ULL : 50'000'000ULL);
         } catch (...) {
-            gw.close();
-            retryAt = now() + 30000;
+            gw.stop();
+            g_inbox.clear();
+            g_joined.clear();
+            g_phoneIds.clear();
+            startAt = now() + 5000;
             svcSleepThread(1'000'000'000ULL);
         }
     }
-    gw.close();
+    gw.stop();
+    g_inbox.clear();
+    g_joined.clear();
+    g_phoneIds.clear();
     if (pmUp) {
         pminfoExit();
         pmdmntExit();
