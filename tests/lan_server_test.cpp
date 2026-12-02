@@ -12,6 +12,7 @@
 #include <set>
 #include <string>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <thread>
 #include <unistd.h>
 #include <vector>
@@ -39,7 +40,11 @@ struct H
     LanServer s;
     std::vector<std::string> in;
     std::vector<int> joined;
-    void pump() { s.pump(in, joined); }
+    void pump()
+    {
+        s.pump(in, joined);
+        CHECK(s.openSockets() <= 1 + 2 + 1); // listener + maxPhones + one HTTP connection
+    }
 };
 
 static ServerConfig config(const std::string& root)
@@ -220,30 +225,58 @@ static bool popFrame(std::string& rx, uint8_t& op, std::string& payload)
     return true;
 }
 
+// <tmp>/root is the server root; <tmp>/outside.html sits next to it (must never be served).
 static std::string makeDir(bool withIndex)
 {
     char tmpl[] = "/tmp/lan_server_test.XXXXXX";
     CHECK(::mkdtemp(tmpl) != nullptr);
     std::string d = tmpl;
+    CHECK(::mkdir((d + "/root").c_str(), 0700) == 0);
+    std::ofstream(d + "/outside.html") << "<p>outside</p>";
     if (withIndex)
     {
-        std::ofstream(d + "/index.html") << "<p>hi</p>";
-        std::ofstream(d + "/x") << "outside";
+        std::ofstream(d + "/root/index.html") << "<p>hi</p>";
+        std::ofstream(d + "/root/big.js") << std::string(300 * 1024, 'b');
     }
     return d;
 }
 
 static void removeDir(const std::string& d)
 {
-    ::unlink((d + "/index.html").c_str());
-    ::unlink((d + "/x").c_str());
+    ::unlink((d + "/root/index.html").c_str());
+    ::unlink((d + "/root/big.js").c_str());
+    ::unlink((d + "/outside.html").c_str());
+    ::rmdir((d + "/root").c_str());
     ::rmdir(d.c_str());
+}
+
+// Counting byte heap: a 16-byte header keeps each block's size.
+static size_t g_allocs = 0, g_outstanding = 0;
+static void* countAlloc(size_t n)
+{
+    char* p = static_cast<char*>(std::malloc(n + 16));
+    if (!p) return nullptr;
+    std::memcpy(p, &n, sizeof n);
+    g_allocs++;
+    g_outstanding += n;
+    return p + 16;
+}
+static void countFree(void* q)
+{
+    if (!q) return;
+    char* p = static_cast<char*>(q) - 16;
+    size_t n = 0;
+    std::memcpy(&n, p, sizeof n);
+    g_outstanding -= n;
+    std::free(p);
 }
 
 int main()
 {
-    const std::string root = makeDir(true);
-    const std::string empty = makeDir(false);
+    const std::string base = makeDir(true);
+    const std::string emptyBase = makeDir(false);
+    const std::string root = base + "/root";
+    const std::string empty = emptyBase + "/root";
 
     { // serves_files
         H h;
@@ -255,7 +288,8 @@ int main()
         CHECK(body(r) == "<p>hi</p>");
         CHECK(status(get(h, "/nope.js")) == 404);
         CHECK(status(get(h, "/", "POST")) == 405);
-        CHECK(status(get(h, "/../x")) == 404);
+        CHECK(status(get(h, "/../outside.html")) == 404);
+        CHECK(status(get(h, "/big.js")) != 200); // over the 256 KB cap: never read
         CHECK(status(request(h, "GET / HTTP/1.1\r\nX: " + std::string(5000, 'a') + "\r\n\r\n")) == 431);
         CHECK(status(request(h, "garbage\r\n\r\n")) == 400);
     }
@@ -305,6 +339,8 @@ int main()
         int st = 0;
         auto bad = upgrade(h, "nope", &st);
         CHECK(st == 403);
+        bad->closeNow(); // frees the HTTP slot once the server sees EOF
+        CHECK(pumpUntil(h, [&] { return h.s.openSockets() == 1; }));
         g_now += 500;
         {
             Client c(h.s.port());
@@ -490,8 +526,93 @@ int main()
         CHECK(status(get(h, "/")) == 200);
     }
 
-    removeDir(root);
-    removeDir(empty);
+    { // closing_phones_hold_places: a closing phone keeps its place until its socket closes
+        H h;
+        CHECK(h.s.start(config(root)));
+        int st = 0;
+        auto a = upgrade(h, kKey, &st);
+        CHECK(st == 101);
+        auto b = upgrade(h, kKey, &st);
+        CHECK(st == 101);
+        for (Client* c : {a.get(), b.get()})
+        {
+            sendAll(h, *c, maskedFrame(8, std::string("\x03\xe8", 2)));
+            CHECK(pumpUntil(h, [&] { c->poll(); return c->eof; })); // close echoed + our FIN
+        }
+        CHECK(h.s.phones() == 0 && h.s.openSockets() == 3); // grace not over: both sockets open
+        auto c = upgrade(h, kKey, &st);
+        CHECK(st == 503);
+        c.reset();
+        g_now += 2001; // grace over
+        CHECK(pumpUntil(h, [&] { return h.s.openSockets() == 1; }));
+        auto d = upgrade(h, kKey, &st);
+        CHECK(st == 101 && h.s.phones() == 1);
+    }
+    { // keepalive: quiet phones are pinged at 25 s and dropped at 60 s; a pong keeps one alive
+        H h;
+        CHECK(h.s.start(config(root)));
+        int st = 0;
+        auto mute = upgrade(h, kKey, &st);
+        CHECK(st == 101);
+        auto live = upgrade(h, kKey, &st);
+        CHECK(st == 101);
+        const uint64_t t0 = g_now;
+        g_now = t0 + 24999;
+        h.pump();
+        mute->poll();
+        CHECK(mute->rx.empty());
+        g_now = t0 + 25001;
+        uint8_t op = 0;
+        std::string p, q;
+        CHECK(pumpUntil(h, [&] { live->poll(); return popFrame(live->rx, op, p); }));
+        CHECK(op == 9);
+        CHECK(pumpUntil(h, [&] { mute->poll(); return popFrame(mute->rx, op, q); }));
+        CHECK(op == 9);
+        sendAll(h, *live, maskedFrame(10, p));
+        for (int i = 0; i < 20; i++) h.pump();
+        g_now = t0 + 60001;
+        h.pump();
+        CHECK(h.s.phones() == 1);
+        CHECK(pumpUntil(h, [&] { mute->poll(); return mute->eof; }));
+        live->poll();
+        CHECK(!live->eof);
+        sendAll(h, *live, maskedFrame(1, "still here"));
+        CHECK(pumpUntil(h, [&] { return !h.in.empty(); }));
+        CHECK(h.in.back() == "still here");
+    }
+    { // byte_heap: every server buffer goes through the pluggable heap and is returned on stop()
+        setByteHeap(&countAlloc, &countFree);
+        {
+            H h;
+            CHECK(h.s.start(config(root)));
+            CHECK(status(get(h, "/")) == 200);
+            int st = 0;
+            auto c = upgrade(h, kKey, &st);
+            CHECK(st == 101);
+            int id = h.joined.at(0);
+            sendAll(h, *c, maskedFrame(1, std::string(5000, 't')));
+            CHECK(pumpUntil(h, [&] { return !h.in.empty(); }));
+            h.s.sendTextTo(id, std::string(3000, 'x'));
+            std::vector<uint8_t> bin(40000, 7);
+            h.s.sendBinary(bin.data(), bin.size());
+            uint8_t op = 0;
+            std::string p;
+            int got = 0;
+            CHECK(pumpUntil(h, [&] {
+                c->poll();
+                while (popFrame(c->rx, op, p)) got++;
+                return got == 2;
+            }));
+            CHECK(g_allocs > 0 && g_outstanding > 0);
+            h.s.stop();
+            CHECK(g_outstanding == 0);
+        }
+        CHECK(g_outstanding == 0);
+        setByteHeap(&std::malloc, &std::free);
+    }
+
+    removeDir(base);
+    removeDir(emptyBase);
     std::puts("LAN server tests passed.");
     return 0;
 }
