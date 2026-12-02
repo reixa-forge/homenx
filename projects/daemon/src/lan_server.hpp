@@ -228,9 +228,11 @@ public:
 
     void sendText(const std::string& json) { sendText(json.data(), json.size()); }
 
+    // Text must be UTF-8 or the browser drops the connection (close 1002); broken bytes (a name
+    // cut mid-character) go out as U+FFFD. Valid text (all of it, normally) is not copied.
     void sendText(const char* data, size_t n)
     {
-        const Bytes f = frame(0x1, data, n);
+        const Bytes f = textFrame(data, n);
         const uint64_t now = nowMs();
         for (Conn& c : conns_)
             if (!c.dead && c.state == State::Phone) queueText(c, f, now);
@@ -238,7 +240,7 @@ public:
 
     void sendTextTo(int phoneId, const std::string& json)
     {
-        if (Conn* c = phone(phoneId)) queueText(*c, frame(0x1, json.data(), json.size()), nowMs());
+        if (Conn* c = phone(phoneId)) queueText(*c, textFrame(json.data(), json.size()), nowMs());
     }
 
     // Per phone: dropped while that phone still has unsent bytes.
@@ -322,6 +324,14 @@ private:
     static bool wouldBlock(int e) { return e == EAGAIN || e == EWOULDBLOCK || e == EINTR; }
 
     // Same layout as lan_http's encodeFrame, into the byte heap.
+    static Bytes textFrame(const char* data, size_t n)
+    {
+        const std::string_view text(data, n);
+        if (validUtf8(text)) return frame(0x1, data, n);
+        const std::string fixed = toValidUtf8(text);
+        return frame(0x1, fixed.data(), fixed.size());
+    }
+
     static Bytes frame(uint8_t opcode, const void* data, size_t n)
     {
         Bytes f;

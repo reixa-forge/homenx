@@ -111,6 +111,23 @@ int main()
         assert(std::string(kMissingPage).find("Companion page not installed \xe2\x80\x94 update HomeNX") != std::string::npos);
         assert(std::string(kMissingPage).find("http") == std::string::npos);
     }
+    { // utf8: a name cut mid-character (or any stray byte) must never reach a browser as-is
+        assert(validUtf8("plain"));
+        assert(validUtf8("Pok\xc3\xa9mon \xe3\x83\x9d\xf0\x9f\x8e\xae"));
+        assert(!validUtf8("Caf\xc3"));                 // cut after a lead byte
+        assert(!validUtf8("\xe3\x83"));                // cut inside a 3-byte character
+        assert(!validUtf8("a\x80" "b"));                   // stray continuation byte
+        assert(!validUtf8("\xc0\xaf"));                // overlong
+        assert(!validUtf8("\xed\xa0\x80"));            // UTF-16 surrogate
+        assert(!validUtf8("\xf4\x90\x80\x80"));        // past U+10FFFF
+        assert(!validUtf8("\xff"));
+        const std::string rep = "\xef\xbf\xbd"; // U+FFFD
+        assert(toValidUtf8("Caf\xc3") == "Caf" + rep);
+        assert(toValidUtf8("a\x80" "b") == "a" + rep + "b");
+        assert(toValidUtf8("\xe3\x83\x9d ok") == "\xe3\x83\x9d ok");
+        assert(toValidUtf8("\xe3\x83x") == rep + "x");
+        assert(validUtf8(toValidUtf8("\xff\xfe\xc3\x28\xf0\x9f\x8e")));
+    }
     std::puts("LAN http tests passed.");
     return 0;
 }

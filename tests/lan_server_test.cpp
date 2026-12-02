@@ -324,6 +324,18 @@ int main()
         std::string p;
         CHECK(pumpUntil(h, [&] { ok->poll(); return popFrame(ok->rx, op, p); }));
         CHECK(op == 1 && p == "{\"type\":\"x\"}" && ok->rx.empty());
+        // invalid UTF-8 in a text message (a name cut mid-character) goes out repaired: browsers
+        // drop the whole connection (close 1002) on a text frame that isn't UTF-8
+        h.s.sendTextTo(id, "{\"name\":\"Caf\xc3\"}");
+        CHECK(pumpUntil(h, [&] { ok->poll(); return popFrame(ok->rx, op, p); }));
+        CHECK(op == 1 && p == "{\"name\":\"Caf\xef\xbf\xbd\"}");
+        const std::string broken = "{\"n\":\"\xe3\x83\"}";
+        h.s.sendText(broken.data(), broken.size());
+        CHECK(pumpUntil(h, [&] { ok->poll(); return popFrame(ok->rx, op, p); }));
+        CHECK(op == 1 && p == "{\"n\":\"\xef\xbf\xbd\"}");
+        h.s.sendText(std::string("{\"n\":\"\x80\"}"));
+        CHECK(pumpUntil(h, [&] { ok->poll(); return popFrame(ok->rx, op, p); }));
+        CHECK(op == 1 && p == "{\"n\":\"\xef\xbf\xbd\"}");
         // ping -> pong with the same payload
         sendAll(h, *ok, maskedFrame(9, "pp"));
         CHECK(pumpUntil(h, [&] { ok->poll(); return popFrame(ok->rx, op, p); }));

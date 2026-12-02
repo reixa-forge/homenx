@@ -304,6 +304,79 @@ inline std::string httpResponse(int status, std::string_view reason, std::string
     return r;
 }
 
+// ---- UTF-8. Browsers drop the whole WebSocket (close 1002) on a text frame that isn't UTF-8,
+// and names from the SD (a title or .nro name cut mid-character) can carry broken bytes.
+
+// Length of the valid UTF-8 character at s[i] (1-4), or 0 if it isn't one; then `bad` is how many
+// bytes to replace with one U+FFFD (the "maximal subpart" rule browsers use).
+inline size_t utf8Char(std::string_view s, size_t i, size_t& bad)
+{
+    const auto at = [&](size_t k) { return static_cast<unsigned char>(s[k]); };
+    const unsigned char c = at(i);
+    bad = 1;
+    if (c < 0x80) return 1;
+    size_t n;
+    unsigned char lo = 0x80, hi = 0xBF; // range of the second byte
+    if (c >= 0xC2 && c <= 0xDF) n = 2;
+    else if (c >= 0xE0 && c <= 0xEF)
+    {
+        n = 3;
+        if (c == 0xE0) lo = 0xA0;      // no overlongs
+        else if (c == 0xED) hi = 0x9F; // no UTF-16 surrogates
+    }
+    else if (c >= 0xF0 && c <= 0xF4)
+    {
+        n = 4;
+        if (c == 0xF0) lo = 0x90;      // no overlongs
+        else if (c == 0xF4) hi = 0x8F; // not past U+10FFFF
+    }
+    else return 0;
+    for (size_t k = 1; k < n; k++)
+    {
+        if (i + k >= s.size()) return 0;
+        const unsigned char b = at(i + k);
+        if (k == 1 ? (b < lo || b > hi) : (b < 0x80 || b > 0xBF)) return 0;
+        bad = k + 1;
+    }
+    return n;
+}
+
+inline bool validUtf8(std::string_view s)
+{
+    size_t bad = 0;
+    for (size_t i = 0; i < s.size();)
+    {
+        const size_t n = utf8Char(s, i, bad);
+        if (!n) return false;
+        i += n;
+    }
+    return true;
+}
+
+// `s` with each broken sequence replaced by U+FFFD.
+inline std::string toValidUtf8(std::string_view s)
+{
+    std::string out;
+    out.reserve(s.size() + 8);
+    size_t bad = 0;
+    for (size_t i = 0; i < s.size();)
+    {
+        const size_t n = utf8Char(s, i, bad);
+        if (n)
+        {
+            out.append(s.data() + i, n);
+            i += n;
+        }
+        else
+        {
+            out += "\xEF\xBF\xBD";
+            i += bad;
+        }
+    }
+    return out;
+}
+
+
 inline constexpr std::string_view kMissingPage =
     "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
     "<title>HomeNX</title></head><body style=\"font-family:sans-serif;padding:2em\">"
