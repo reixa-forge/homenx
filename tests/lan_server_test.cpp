@@ -236,7 +236,8 @@ static std::string makeDir(bool withIndex)
     if (withIndex)
     {
         std::ofstream(d + "/root/index.html") << "<p>hi</p>";
-        std::ofstream(d + "/root/big.js") << std::string(300 * 1024, 'b');
+        std::ofstream(d + "/root/mid.js") << std::string(300 * 1024, 'm');
+        std::ofstream(d + "/root/big.js") << std::string(600 * 1024, 'b');
     }
     return d;
 }
@@ -244,6 +245,7 @@ static std::string makeDir(bool withIndex)
 static void removeDir(const std::string& d)
 {
     ::unlink((d + "/root/index.html").c_str());
+    ::unlink((d + "/root/mid.js").c_str());
     ::unlink((d + "/root/big.js").c_str());
     ::unlink((d + "/outside.html").c_str());
     ::rmdir((d + "/root").c_str());
@@ -289,7 +291,9 @@ int main()
         CHECK(status(get(h, "/nope.js")) == 404);
         CHECK(status(get(h, "/", "POST")) == 405);
         CHECK(status(get(h, "/../outside.html")) == 404);
-        CHECK(status(get(h, "/big.js")) != 200); // over the 256 KB cap: never read
+        CHECK(status(get(h, "/mid.js")) == 200); // 300 KB: under the 512 KB cap
+        CHECK(status(get(h, "/big.js")) != 200); // over the 512 KB cap: never read
+        CHECK(get(h, "/").find("Cache-Control: no-cache\r\n") != std::string::npos); // pages: no-cache
         CHECK(status(request(h, "GET / HTTP/1.1\r\nX: " + std::string(5000, 'a') + "\r\n\r\n")) == 431);
         CHECK(status(request(h, "garbage\r\n\r\n")) == 400);
     }
@@ -377,6 +381,8 @@ int main()
         CHECK(status(r) == 200);
         CHECK(r.find("Content-Type: image/jpeg") != std::string::npos);
         CHECK(body(r) == std::string("\xFF\xD8\xFF", 3));
+        CHECK(r.find("Cache-Control: private, max-age=86400\r\n") != std::string::npos);
+        CHECK(r.find("no-cache") == std::string::npos);
         CHECK(status(get(h, "/icon/0100000000020000?key=" + kKey)) == 404);
         CHECK(status(get(h, "/icon/zz?key=" + kKey)) == 404);
         CHECK(status(get(h, "/icon/0100000000010000?key=bad")) == 403);
@@ -524,6 +530,60 @@ int main()
         CHECK(h.s.start(cfg));
         CHECK(h.s.listening() && h.s.port() == port);
         CHECK(status(get(h, "/")) == 200);
+    }
+
+    { // dead_listener: an accept() error other than "try again" stops the server; start() works again
+        H h;
+        CHECK(h.s.start(config(root)));
+        const uint16_t port = h.s.port();
+        // Find the listener's fd (the server exposes none): the listening socket bound to `port`.
+        int lfd = -1;
+        for (int fd = 3; fd < 1024 && lfd < 0; fd++)
+        {
+            int acc = 0;
+            socklen_t al = sizeof acc;
+            sockaddr_in a{};
+            socklen_t sl = sizeof a;
+            if (::getsockopt(fd, SOL_SOCKET, SO_ACCEPTCONN, &acc, &al) == 0 && acc &&
+                ::getsockname(fd, (sockaddr*)&a, &sl) == 0 && ntohs(a.sin_port) == port)
+                lfd = fd;
+        }
+        CHECK(lfd >= 0);
+        CHECK(::shutdown(lfd, SHUT_RDWR) == 0); // accept() now fails with EINVAL, not EAGAIN
+        h.pump();
+        CHECK(!h.s.listening() && h.s.openSockets() == 0);
+        h.pump(); // a stopped server's pump is a no-op
+        CHECK(h.s.start(config(root)));
+        CHECK(h.s.listening());
+        CHECK(status(get(h, "/")) == 200);
+    }
+    { // chained_gets: a queued HTTP request is accepted and served in the same pump that reaps
+      // the previous one. Two clients send a GET before any pump; each closes on EOF.
+      // Pump 1 serves A; pump 2 sees A's close, reaps it and serves B. Bound: 2 pumps
+      // (it was 3 when the next accept waited for the following pump).
+        H h;
+        CHECK(h.s.start(config(root)));
+        Client a(h.s.port()), b(h.s.port());
+        const std::string req = "GET / HTTP/1.1\r\nHost: sw\r\n\r\n";
+        sendAll(h, a, req); // (pumps only if the send would block, which it does not here)
+        sendAll(h, b, req);
+        std::this_thread::sleep_for(std::chrono::milliseconds(20)); // both handshakes done, data in
+        int pumps = 0;
+        while ((!a.eof || !b.eof) && pumps < 10)
+        {
+            h.pump();
+            pumps++;
+            std::this_thread::sleep_for(std::chrono::milliseconds(20)); // let FINs cross loopback
+            for (Client* c : {&a, &b})
+            {
+                c->poll();
+                if (c->eof) c->closeNow();
+            }
+        }
+        CHECK(a.eof && b.eof);
+        CHECK(status(a.rx) == 200 && status(b.rx) == 200);
+        std::fprintf(stderr, "chained_gets: %d pumps\n", pumps);
+        CHECK(pumps <= 2);
     }
 
     { // closing_phones_hold_places: a closing phone keeps its place until its socket closes

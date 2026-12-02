@@ -90,7 +90,7 @@ struct ServerConfig
 inline constexpr int kListenBacklog = 2;
 inline constexpr size_t kMaxPhoneFrame = 65536;
 inline constexpr size_t kMaxQueuedText = 256 * 1024;
-inline constexpr size_t kMaxFileBytes = 256 * 1024;
+inline constexpr size_t kMaxFileBytes = 512 * 1024; // CI fails any page file larger (check_companion_page.py)
 inline constexpr uint64_t kStallMs = 30000;
 inline constexpr uint64_t kFailCooldownMs = 2000;
 inline constexpr uint64_t kHttpRequestMs = 5000;
@@ -176,6 +176,7 @@ public:
         if (listenFd_ < 0) return;
         const uint64_t now = nowMs();
         acceptNew(now);
+        if (listenFd_ < 0) return; // the listener died: stopped (the owner starts it again)
 
         pfds_.clear();
         for (const Conn& c : conns_) pfds_.push_back(pollfd{c.dead ? -1 : c.fd, POLLIN, 0});
@@ -207,6 +208,16 @@ public:
             else if (c.pending() > 0 && now - c.lastProgress >= kStallMs) hardClose(c);
             else if (c.state == State::Closing && c.deadline && now >= c.deadline) hardClose(c);
         }
+        std::erase_if(conns_, [](const Conn& c) { return c.dead; });
+
+        // A connection closed above frees the HTTP slot: take the next queued one now and
+        // read it at once, so back-to-back requests (page, script, icons) are served one per
+        // pump instead of one per two.
+        const size_t before = conns_.size();
+        acceptNew(now);
+        if (listenFd_ < 0) return;
+        for (size_t i = before; i < conns_.size(); i++)
+            if (!conns_[i].dead) readConn(conns_[i], in, joined, now);
         std::erase_if(conns_, [](const Conn& c) { return c.dead; });
     }
 
@@ -324,7 +335,7 @@ private:
 
     // Same layout as lan_http's httpResponse; the body is appended by the caller.
     static Bytes responseHead(int status, std::string_view reason, std::string_view type, size_t bodyLen,
-                              std::string_view extra = {})
+                              std::string_view extra = {}, std::string_view cache = "no-cache")
     {
         Bytes r;
         r.reserve(160 + extra.size() + bodyLen);
@@ -336,7 +347,9 @@ private:
         r.append(type.data(), type.size());
         r += "\r\nContent-Length: ";
         r += std::to_string(bodyLen).c_str();
-        r += "\r\nConnection: close\r\nCache-Control: no-cache\r\n";
+        r += "\r\nConnection: close\r\nCache-Control: ";
+        r.append(cache.data(), cache.size());
+        r += "\r\n";
         r.append(extra.data(), extra.size());
         r += "\r\n";
         return r;
@@ -397,7 +410,16 @@ private:
             sockaddr_in a{};
             socklen_t al = sizeof a;
             int fd = ::accept(listenFd_, reinterpret_cast<sockaddr*>(&a), &al);
-            if (fd < 0) return;
+            if (fd < 0)
+            {
+                const int e = errno;
+                if (e == EINTR || e == ECONNABORTED) continue; // that one is gone; try the next
+                if (e == EAGAIN || e == EWOULDBLOCK) return;   // nothing waiting
+                // Anything else (e.g. the network went down under the listener) will not heal:
+                // stop, so listening() is false and the owner starts a fresh listener.
+                stop();
+                return;
+            }
             const uint32_t ip = a.sin_addr.s_addr;
             if (inCooldown(ip, now) || !setNonBlocking(fd))
             {
@@ -479,9 +501,9 @@ private:
     }
 
     void reply(Conn& c, int code, std::string_view reason, std::string_view type, const void* body, size_t n,
-               uint64_t now, std::string_view extra = {})
+               uint64_t now, std::string_view extra = {}, std::string_view cache = "no-cache")
     {
-        Bytes r = responseHead(code, reason, type, n, extra);
+        Bytes r = responseHead(code, reason, type, n, extra, cache);
         if (n) r.append(static_cast<const char*>(body), n);
         reply(c, std::move(r), now);
     }
@@ -629,7 +651,8 @@ private:
         if (data.size() >= 2 && data[0] == 0xFF && data[1] == 0xD8) type = "image/jpeg";
         else if (data.size() >= 4 && data[0] == 0x89 && data[1] == 'P' && data[2] == 'N' && data[3] == 'G')
             type = "image/png";
-        reply(c, 200, "OK", type, data.data(), data.size(), now);
+        // A title's icon does not change: the phone may keep it a day (pages stay no-cache).
+        reply(c, 200, "OK", type, data.data(), data.size(), now, {}, "private, max-age=86400");
     }
 
     enum class FileRead { Ok, Missing, TooLarge };
