@@ -19,6 +19,7 @@
 #include <switchu/control_cache.hpp>
 
 #include <filesystem>
+#include <memory>
 
 namespace switchu::daemon::companion {
 namespace detail {
@@ -62,25 +63,46 @@ inline Cfg readCfg() {
 
 inline u64 msNow() { return armTicksToNs(armGetSystemTick()) / 1'000'000ULL; }
 
+// A buffer from newlib's heap, freed on every way out (the server can throw: bad_alloc).
+struct NlFree {
+    void operator()(void* p) const { nlFree(p); }
+};
+template <class T> using NlPtr = std::unique_ptr<T, NlFree>;
+
 // What the phones sent and who came in, kept until the companion thread's loop answers them (a
 // picture's sending pumps the server too: see roomToSend). The phones' ids: the newest few (one
-// that's gone has nothing waiting). Only the companion thread touches these.
+// that's gone has nothing waiting). The last state sent (or kept, with no phone): each new phone's
+// hello. Only the companion thread touches these.
 inline std::vector<std::string> g_inbox;
 inline std::vector<int> g_joined, g_phoneIds;
+inline std::string g_lastState;
+
+// The phones that just came in: each gets its hello before anything else, and is counted in
+// roomToSend's wait from now on.
+inline void greetJoined(LanServer& gw) {
+    for (const int id : g_joined) {
+        g_phoneIds.push_back(id);
+        if (g_phoneIds.size() > 4) g_phoneIds.erase(g_phoneIds.begin());
+        gw.sendTextTo(id, "{\"type\":\"hello\",\"online\":true,\"state\":"
+                              + (g_lastState.empty() ? std::string("null") : g_lastState) + "}");
+    }
+    g_joined.clear();
+}
 
 // Text queued for a phone past 256 KB drops it, and a picture is many 96 KB parts: before each
 // part, wait (pumping, so the page and icons are still served) until every phone has at most
 // 64 KB still to take. After 5 s it goes anyway (a phone that stopped reading is dropped by the
-// server). False when no phone is left.
+// server). False when no phone is left or the companion is stopping.
 inline bool roomToSend(LanServer& gw) {
     constexpr size_t kRoom = 64 * 1024;
     const u64 until = msNow() + 5000;
-    while (gw.phones()) {
+    while (gw.phones() && g_run.load()) {
         size_t most = 0;
         for (const int id : g_phoneIds) most = std::max(most, gw.pendingBytes(id));
-        if (most <= kRoom || msNow() > until || !g_run.load()) return true;
+        if (most <= kRoom || msNow() > until) return true;
         svcSleepThread(5'000'000ULL);
         gw.pump(g_inbox, g_joined);
+        greetJoined(gw);
     }
     return false;
 }
@@ -155,13 +177,13 @@ inline size_t base64(const u8* in, size_t n, char* out) {
 inline bool sendPicture(LanServer& gw, const char* kind, const std::string& key, const std::string& meta, const u8* jpg, size_t n) {
     constexpr size_t kPart = 96 * 1024; // (a multiple of 4)
     const size_t textLen = (n + 2) / 3 * 4;
-    char* text = static_cast<char*>(nlMalloc(textLen + 1));
+    const NlPtr<char> text(static_cast<char*>(nlMalloc(textLen + 1)));
     if (!text) return false;
-    base64(jpg, n, text);
+    base64(jpg, n, text.get());
     const size_t parts = (textLen + kPart - 1) / kPart;
     const std::string head = std::string("{\"type\":\"pic\",\"kind\":\"") + kind + "\",\"key\":" + jsonText(key) + "," + meta;
     const size_t room = head.size() + 64;
-    char* msg = static_cast<char*>(nlMalloc(room + kPart + 2));
+    const NlPtr<char> msg(static_cast<char*>(nlMalloc(room + kPart + 2)));
     bool ok = msg != nullptr;
     for (size_t i = 0; ok && i < parts; ++i) {
         if (!roomToSend(gw)) {
@@ -169,16 +191,14 @@ inline bool sendPicture(LanServer& gw, const char* kind, const std::string& key,
             break;
         }
         const size_t from = i * kPart, len = std::min(kPart, textLen - from);
-        size_t k = static_cast<size_t>(std::snprintf(msg, room, "%s\"part\":%u,\"parts\":%u,\"data\":\"", head.c_str(),
+        size_t k = static_cast<size_t>(std::snprintf(msg.get(), room, "%s\"part\":%u,\"parts\":%u,\"data\":\"", head.c_str(),
                                                      static_cast<unsigned>(i), static_cast<unsigned>(parts)));
-        std::memcpy(msg + k, text + from, len);
+        std::memcpy(msg.get() + k, text.get() + from, len);
         k += len;
-        msg[k++] = '"';
-        msg[k++] = '}';
-        gw.sendText(msg, k);
+        msg.get()[k++] = '"';
+        msg.get()[k++] = '}';
+        gw.sendText(msg.get(), k);
     }
-    nlFree(msg);
-    nlFree(text);
     return ok;
 }
 
@@ -211,7 +231,8 @@ inline std::vector<Shot> newShots(const std::string& after, size_t most, u64* co
         if (R_FAILED(capsaGetAlbumFileCountEx0(storage, kAlbumKinds, &n)) || n == 0) continue;
         if (count) *count += n;
         if (!most) continue;
-        auto* list = static_cast<CapsAlbumEntry*>(nlCalloc(n, sizeof(CapsAlbumEntry)));
+        const NlPtr<CapsAlbumEntry> holder(static_cast<CapsAlbumEntry*>(nlCalloc(n, sizeof(CapsAlbumEntry))));
+        CapsAlbumEntry* list = holder.get();
         if (!list) continue;
         if (R_SUCCEEDED(capsaGetAlbumFileListEx0(storage, kAlbumKinds, &got, list, n)))
             for (u64 i = 0; i < std::min(got, n); ++i) {
@@ -224,7 +245,6 @@ inline std::vector<Shot> newShots(const std::string& after, size_t most, u64* co
                 auto oldest = std::min_element(out.begin(), out.end(), [](const Shot& a, const Shot& b) { return a.key < b.key; });
                 if (key > oldest->key) *oldest = {list[i], std::move(key)};
             }
-        nlFree(list);
     }
     capsaExit();
     std::sort(out.begin(), out.end(), [](const Shot& a, const Shot& b) { return a.key < b.key; });
@@ -235,25 +255,24 @@ inline std::vector<Shot> newShots(const std::string& after, size_t most, u64* co
 // its Album thumbnail marked "video" (the video itself, tens of MB, plays on the Switch).
 inline std::string sendShots(LanServer& gw, const std::vector<Shot>& shots, std::string newest) {
     for (const Shot& s : shots) {
-        if (!gw.phones()) break; // (they left: the rest stay new for next time)
+        if (!gw.phones() || !g_run.load()) break; // (they left, or stopping: the rest stay new for next time)
         const bool video = isVideo(s.entry);
         const u64 size = video ? 0x50000 : s.entry.size;
         if (size && size <= 0x200000) {
-            u8* jpg = static_cast<u8*>(nlMalloc(size));
+            const NlPtr<u8> jpg(static_cast<u8*>(nlMalloc(size)));
             u64 got = 0;
             bool ok = false;
             if (jpg && R_SUCCEEDED(capsaInitialize())) {
-                const Result rc = video ? capsaLoadAlbumFileThumbnail(&s.entry.file_id, &got, jpg, size)
-                                        : capsaLoadAlbumFile(&s.entry.file_id, &got, jpg, size);
+                const Result rc = video ? capsaLoadAlbumFileThumbnail(&s.entry.file_id, &got, jpg.get(), size)
+                                        : capsaLoadAlbumFile(&s.entry.file_id, &got, jpg.get(), size);
                 ok = R_SUCCEEDED(rc) && got > 0 && got <= size;
                 capsaExit();
             }
             if (ok) {
                 const u64 app = s.entry.file_id.application_id;
                 sendPicture(gw, "photo", s.key, std::string(video ? "\"video\":true," : "") + "\"game\":"
-                            + jsonText(app ? gameName(app) : std::string()) + ",", jpg, got);
+                            + jsonText(app ? gameName(app) : std::string()) + ",", jpg.get(), got);
             }
-            nlFree(jpg);
         }
         if (s.key > newest) newest = s.key;
     }
@@ -268,10 +287,9 @@ inline void openFriends() {
 inline std::string friendCode(AccountUid uid) {
     std::string code;
     openFriends();
-    auto* set = static_cast<FriendsUserSetting*>(nlCalloc(1, sizeof(FriendsUserSetting)));
-    if (set && R_SUCCEEDED(friendsGetUserSetting(uid, set)))
+    const NlPtr<FriendsUserSetting> set(static_cast<FriendsUserSetting*>(nlCalloc(1, sizeof(FriendsUserSetting))));
+    if (set && R_SUCCEEDED(friendsGetUserSetting(uid, set.get())))
         code.assign(set->friend_code, strnlen(set->friend_code, sizeof(set->friend_code)));
-    nlFree(set);
     friendsExit();
     return code;
 }
@@ -279,7 +297,7 @@ inline std::string friendCode(AccountUid uid) {
 inline void sendProfile(LanServer& gw) {
     const AccountUid uid = user();
     std::string name;
-    u8* avatar = nullptr;
+    NlPtr<u8> avatar;
     u32 avatarSize = 0;
     AccountProfile prof;
     if (accountUidIsValid(&uid) && R_SUCCEEDED(accountGetProfile(&prof, uid))) {
@@ -288,7 +306,8 @@ inline void sendProfile(LanServer& gw) {
         if (R_SUCCEEDED(accountProfileGet(&prof, &data, &base))) name.assign(base.nickname, strnlen(base.nickname, sizeof(base.nickname)));
         u32 size = 0;
         if (R_SUCCEEDED(accountProfileGetImageSize(&prof, &size)) && size > 0 && size <= 0x40000
-            && (avatar = static_cast<u8*>(nlMalloc(size))) && R_FAILED(accountProfileLoadImage(&prof, avatar, size, &avatarSize)))
+            && (avatar.reset(static_cast<u8*>(nlMalloc(size))), avatar)
+            && R_FAILED(accountProfileLoadImage(&prof, avatar.get(), size, &avatarSize)))
             avatarSize = 0;
         accountProfileClose(&prof);
     }
@@ -320,8 +339,7 @@ inline void sendProfile(LanServer& gw) {
         out += std::string(i ? "," : "") + "{\"tid\":\"" + hex16(played[i].tid) + "\",\"name\":" + jsonText(played[i].name)
              + ",\"minutes\":" + std::to_string(played[i].minutes) + ",\"last\":" + std::to_string(played[i].last) + "}";
     gw.sendText(out + "]}");
-    if (avatarSize) sendPicture(gw, "avatar", "me", "", avatar, avatarSize);
-    nlFree(avatar);
+    if (avatarSize) sendPicture(gw, "avatar", "me", "", avatar.get(), avatarSize);
 }
 
 // ---- Friends: the console's list (the friends service keeps it offline too). The layouts and
@@ -367,9 +385,9 @@ inline Result getFriendList(Service* s, AccountUid uid, FriendImpl* list, s32& c
 // The list, then the pictures the phone doesn't have yet (`have`: their ids).
 inline void sendFriends(LanServer& gw, const std::vector<std::string>& have) {
     const AccountUid uid = user();
-    auto* list = static_cast<FriendImpl*>(nlCalloc(kMaxFriends, sizeof(FriendImpl)));
+    const NlPtr<FriendImpl> holder(static_cast<FriendImpl*>(nlCalloc(kMaxFriends, sizeof(FriendImpl))));
+    FriendImpl* list = holder.get();
     if (!list || !accountUidIsValid(&uid)) {
-        nlFree(list);
         gw.sendText("{\"type\":\"friends\",\"friends\":[]}");
         return;
     }
@@ -388,19 +406,17 @@ inline void sendFriends(LanServer& gw, const std::vector<std::string>& have) {
     }
     gw.sendText(out + "]}");
     constexpr size_t kImage = 0x20000;
-    u8* image = static_cast<u8*>(nlMalloc(kImage));
+    const NlPtr<u8> image(static_cast<u8*>(nlMalloc(kImage)));
     for (s32 i = 0; image && i < count; ++i) {
         const std::string id = hex16(list[i].networkId);
         if (std::find(have.begin(), have.end(), id) != have.end()) continue;
         struct { AccountUid uid; u64 networkId; } in{uid, list[i].networkId};
         s32 size = 0;
         if (R_SUCCEEDED(serviceDispatchInOut(s, 10110, in, size, .buffer_attrs = {SfBufferAttr_HipcMapAlias | SfBufferAttr_Out},
-                                             .buffers = {{image, kImage}}))
+                                             .buffers = {{image.get(), kImage}}))
             && size > 0 && static_cast<size_t>(size) <= kImage)
-            sendPicture(gw, "friend", id, "", image, static_cast<size_t>(size));
+            sendPicture(gw, "friend", id, "", image.get(), static_cast<size_t>(size));
     }
-    nlFree(image);
-    nlFree(list);
     friendsExit();
 }
 
@@ -563,6 +579,17 @@ inline std::atomic<bool> g_screenWanted{false}, g_screenRunning{false};
 inline std::atomic<u32> g_screenError{0};
 inline Thread g_screenThread;
 inline bool g_screenThreadMade = false;
+
+// Frames taken from g_frames to send: every one left is freed on the way out, sent or not.
+struct FrameBatch {
+    std::vector<Frame> list;
+    FrameBatch() = default;
+    FrameBatch(const FrameBatch&) = delete;
+    FrameBatch& operator=(const FrameBatch&) = delete;
+    ~FrameBatch() {
+        for (Frame& f : list) nlFree(f.data);
+    }
+};
 
 inline void dropFrames() {
     std::lock_guard<std::mutex> lk(g_screenMu);
@@ -760,13 +787,13 @@ inline void threadFunc(void*) {
     u64 seenTid = 0, hbAt = 0;
     long long sinceMs = 0;
     int day = 0;
-    std::string lastSent, name, hbPath, albumNewest, serverKey;
+    std::string name, hbPath, albumNewest, serverKey;
     std::vector<std::string> msgs;
-    std::vector<int> joined;
     auto now = msNow;
     g_inbox.clear();
     g_joined.clear();
     g_phoneIds.clear();
+    g_lastState.clear();
     while (g_run.load()) {
         try {
             const u64 t = now();
@@ -804,15 +831,9 @@ inline void threadFunc(void*) {
             }
             // The phones: who came in (each gets a hello with the last state), what they asked.
             gw.pump(g_inbox, g_joined);
+            greetJoined(gw);
             msgs.clear();
-            joined.clear();
             msgs.swap(g_inbox);
-            joined.swap(g_joined);
-            for (const int id : joined) {
-                g_phoneIds.push_back(id);
-                if (g_phoneIds.size() > 4) g_phoneIds.erase(g_phoneIds.begin());
-                gw.sendTextTo(id, "{\"type\":\"hello\",\"online\":true,\"state\":" + (lastSent.empty() ? std::string("null") : lastSent) + "}");
-            }
             const bool phones = gw.phones() > 0;
             // Played today: counted here while software runs (since the Switch started).
             const u64 tid = pmUp ? runningGame() : 0;
@@ -856,10 +877,10 @@ inline void threadFunc(void*) {
                 // Sent when it changes, and every 25 s anyway. With no phone it's only kept (for
                 // the next one's hello).
                 if (!phones) {
-                    lastSent = state;
-                } else if (state != lastSent || t - sentAt > 25000) {
+                    g_lastState = state;
+                } else if (state != g_lastState || t - sentAt > 25000) {
                     gw.sendText(state);
-                    lastSent = state;
+                    g_lastState = state;
                     sentAt = t;
                 }
             }
@@ -896,14 +917,15 @@ inline void threadFunc(void*) {
                 std::snprintf(text, sizeof(text), "{\"type\":\"toast\",\"text\":\"The screen couldn't start (0x%X)\"}", rc);
                 gw.sendText(text);
             }
-            std::vector<Frame> out;
+            FrameBatch out;
             {
                 std::lock_guard<std::mutex> lk(g_screenMu);
-                out.swap(g_frames);
+                out.list.swap(g_frames);
             }
-            for (Frame& f : out) {
+            for (Frame& f : out.list) {
                 if (gw.phones()) gw.sendBinary(f.data, f.size); // (it copies; a phone still taking the last one skips it)
                 nlFree(f.data);
+                f.data = nullptr; // (sent: not freed again by FrameBatch)
             }
             svcSleepThread(g_screenWanted.load() ? 8'000'000ULL : 50'000'000ULL);
         } catch (...) {
