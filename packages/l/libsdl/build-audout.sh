@@ -7,8 +7,19 @@ work="$(mktemp -d)"
 trap 'rm -rf -- "$work"' EXIT
 cd "$work"
 
-curl -fsSL --connect-timeout 10 --max-time 60 \
-    https://www.libsdl.org/release/SDL2-2.28.5.tar.gz -o SDL2.tar.gz
+# GitHub's release first (libsdl.org times out from GitHub's runners), libsdl.org as the fallback;
+# the checksum below proves it is the same file either way.
+fetched=0
+for url in \
+    https://github.com/libsdl-org/SDL/releases/download/release-2.28.5/SDL2-2.28.5.tar.gz \
+    https://www.libsdl.org/release/SDL2-2.28.5.tar.gz; do
+    if curl -fsSL --retry 2 --connect-timeout 10 --max-time 120 "$url" -o SDL2.tar.gz; then
+        fetched=1
+        break
+    fi
+    echo "SDL2 download failed from $url" >&2
+done
+[[ $fetched == 1 ]] || { echo "SDL2: no source download worked" >&2; exit 1; }
 curl -fsSL --connect-timeout 10 --max-time 60 \
     https://raw.githubusercontent.com/devkitPro/pacman-packages/0ae8790/switch/SDL2/SDL2-2.28.5.patch \
     -o SDL2.patch
