@@ -52,6 +52,8 @@ void logHandoff(const char* stage, Result rc = 0) {
     if (FILE* log = std::fopen("sdmc:/config/CardsNX/homebrew-applet.log", "a")) {
         std::fprintf(log, "loader %s rc=0x%X\n", stage, rc);
         std::fclose(log);
+        // Survives a console that has to be held off: the last line shows how far it got.
+        fsdevCommitDevice("sdmc");
     }
 }
 
@@ -124,6 +126,7 @@ extern "C" void __appExit(void) {
 
 int main(int argc, char** argv) {
     if (readLine(kChained) == processId()) { // the app we started exited: back to HOME
+        logHandoff("app exited; ending the process");
         std::remove(kChained);
         std::remove(kRunning);
         restoreHbmenu();
@@ -149,7 +152,10 @@ int main(int argc, char** argv) {
         std::remove(kNext);
     }
     // A forwarder's app closed: back to HOME, not into Sphaira.
-    if (inForwarder()) svcExitProcess();
+    if (inForwarder()) {
+        logHandoff("forwarder app exited; ending the process");
+        svcExitProcess();
+    }
     // Opened with nothing asked (the Album): the user's own hbmenu, put back.
     if (exists(kOriginal)) {
         restoreHbmenu();

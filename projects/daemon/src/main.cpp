@@ -949,6 +949,10 @@ static uint64_t g_homebrewHostTitleId = 0;
 static std::string g_homebrewPlayPath;
 static uint64_t g_homebrewPlayStarted = 0;
 static bool g_homebrewAppletRunning = false;
+// Set when homebrew ends (its host game exited, or its applet returned) until
+// HOME is back: each step of that return is written through to the SD card, so
+// the daemon.log of a session that locked up shows the last step reached.
+static bool g_traceHomebrewReturn = false;
 static bool g_homebrewCountLaunch = false;
 
 static void startHomebrewPlayClock() {
@@ -1047,6 +1051,8 @@ static Result launchPendingHomeMenu() {
     switchu::FileLog::log(
         "[%s] HOME foreground acquired; launching menu mode=%u status.running=%d suspended=0x%016lX",
         source, static_cast<u32>(mode), status.app_running ? 1 : 0, status.suspended_app_id);
+    if (g_traceHomebrewReturn)
+        switchu::FileLog::logCommit("[homebrew-return] %s: starting menu", source);
     const uint64_t launchStartedAt = armGetSystemTick();
     diag::begin("SMI", "HOME transition BEGIN");
     const Result rc = diag::end("SMI", "HOME transition END", daemon::menu_la::launch(mode, status));
@@ -1067,6 +1073,10 @@ static Result launchPendingHomeMenu() {
         static_cast<unsigned long>(armTicksToNs(launchDoneAt - startedAt) / 1'000'000ULL));
     if (R_SUCCEEDED(rc))
         armCatalogHold(kCatalogHoldAfterHomeNs);
+    if (g_traceHomebrewReturn) {
+        switchu::FileLog::logCommit("[homebrew-return] %s: menu start rc=0x%X", source, rc);
+        if (R_SUCCEEDED(rc)) g_traceHomebrewReturn = false;
+    }
     g_homePressTick = g_homeForegroundTick = 0;
     logHomeState(source, "after");
     return rc;
@@ -2210,6 +2220,8 @@ static Result relaunchMenuAfterApplet(const char* appletName) {
     if (g_pendingHomeMenuLaunch)
         return 0; // The main loop restores HOME after draining ownership messages.
     const auto status = buildSystemStatus();
+    if (g_traceHomebrewReturn)
+        switchu::FileLog::logCommit("[homebrew-return] %s: starting menu", appletName);
     diag::begin("SMI", "Applet return BEGIN");
     const Result rc = diag::end("SMI", "Applet return END", daemon::menu_la::launch(smi::MenuStartMode::AppletReturn, status));
     diag::stage.store("daemon main loop");
@@ -2217,6 +2229,10 @@ static Result relaunchMenuAfterApplet(const char* appletName) {
         "[action] %s menu restore rc=0x%X module=%u desc=%u running=%d suspended=0x%016lX",
         appletName, rc, R_MODULE(rc), R_DESCRIPTION(rc), status.app_running ? 1 : 0,
         status.suspended_app_id);
+    if (g_traceHomebrewReturn) {
+        switchu::FileLog::logCommit("[homebrew-return] %s: menu start rc=0x%X", appletName, rc);
+        if (R_SUCCEEDED(rc)) g_traceHomebrewReturn = false;
+    }
     return rc;
 }
 
@@ -2674,16 +2690,25 @@ static bool handleAction(daemon::SystemAction& action) {
                 beginHomebrewPlaySession();
                 g_homebrewAppletRunning = true;
                 startHomebrewPlayClock();
+                diag::begin("APPLET", "Homebrew applet open BEGIN");
                 rc = launchLibraryApplet(AppletId_LibraryAppletPhotoViewer, "Homebrew",
                                          nullptr, 0, 0, logHomebrewHandoff);
+                diag::end("APPLET", "Homebrew applet open END", rc);
+                g_traceHomebrewReturn = true;
+                switchu::FileLog::logCommit("[homebrew-return] applet returned rc=0x%X fg=%d pending=%d",
+                                            rc, g_systemHasForeground ? 1 : 0,
+                                            g_pendingHomeMenuLaunch ? 1 : 0);
                 logHomebrewHandoff("applet returned", rc);
+                diag::begin("APPLET", "Homebrew applet: play log + loader release BEGIN");
                 stopHomebrewPlayClock();
                 g_homebrewAppletRunning = false;
                 g_homebrewPlayPath = suspendedPath;
                 g_homebrewCountLaunch = suspendedLaunch;
                 daemon::unregisterExternalContent(programId);
             }
+            diag::begin("APPLET", "Homebrew applet: restart stopped modules BEGIN");
             profile.restore();
+            diag::stage.store("daemon main loop");
             daemon::lifecycle::manager().record(daemon::lifecycle::Event::AppletReturned,
                 armGetSystemTick(), daemon::lifecycle::Component::Applet,
                 daemon::lifecycle::State::Unloaded, rc);
@@ -2984,19 +3009,41 @@ static void mainLoop() {
 
     if (daemon::app::checkFinished()) {
         switchu::FileLog::log("[main] app exited");
+        const bool homebrewExited = g_homebrewHostTitleId != 0;
+        if (homebrewExited) {
+            g_traceHomebrewReturn = true;
+            switchu::FileLog::logCommit(
+                "[homebrew-return] host 0x%016lX exited after %lums fg=%d pending=%d menu=%d",
+                g_homebrewHostTitleId,
+                static_cast<unsigned long>(elapsedNsSince(g_homebrewLaunchedAt) / 1'000'000ULL),
+                g_systemHasForeground ? 1 : 0, g_pendingHomeMenuLaunch ? 1 : 0,
+                daemon::menu_la::hasHolder() ? 1 : 0);
+            diag::begin("APP", "Homebrew host exit: release BEGIN");
+        }
         // Homebrew that dies within seconds never really started (bad host
         // title or loader refused the hbl code): open it over the Album instead.
-        const bool homebrewDiedEarly = g_homebrewHostTitleId != 0 &&
+        const bool homebrewDiedEarly = homebrewExited &&
             armTicksToNs(armGetSystemTick() - g_homebrewLaunchedAt) < 2'500'000'000ULL;
         releaseHomebrewHost();
+        const char* next = "home";
         if (daemon::menu_la::isActive()) {
+            next = "notify menu";
             pushNotification(smi::MenuMessage::ApplicationExited);
         } else if (g_pendingHomeMenuLaunch) {
+            next = "handoff already pending";
             switchu::FileLog::log("[home] app exited during foreground handoff");
         } else if (homebrewDiedEarly) {
+            next = "applet fallback";
             fallBackToHomebrewApplet("exited early");
         } else {
             openMenuFromHome("app-exit");
+        }
+        if (homebrewExited) {
+            diag::stage.store("daemon main loop");
+            if (daemon::menu_la::isActive() || homebrewDiedEarly)
+                g_traceHomebrewReturn = false; // (HOME is up, or the applet path traces it)
+            switchu::FileLog::logCommit("[homebrew-return] host released; next=%s pending=%d",
+                                        next, g_pendingHomeMenuLaunch ? 1 : 0);
         }
         didWork = true;
     }
@@ -3011,7 +3058,11 @@ static void mainLoop() {
         } else {
             const Result rc = appletRequestToGetForeground();
             g_pendingHomeMenuRetryAt = armGetSystemTick() + armNsToTicks(kHomeMenuRetryNs);
-            switchu::FileLog::log("[%s] HOME foreground request rc=0x%X", g_pendingHomeMenuSource, rc);
+            if (g_traceHomebrewReturn)
+                switchu::FileLog::logCommit("[homebrew-return] %s: HOME foreground request rc=0x%X",
+                                            g_pendingHomeMenuSource, rc);
+            else
+                switchu::FileLog::log("[%s] HOME foreground request rc=0x%X", g_pendingHomeMenuSource, rc);
             if (g_homebrewHostTitleId)
                 diag::log(R_FAILED(rc) ? diag::Level::Warn : diag::Level::Info,
                           "SMI", "Homebrew foreground handoff requested", rc, true);
